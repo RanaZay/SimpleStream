@@ -23,7 +23,7 @@ export HF_HOME="${HF_HOME:-$REPO_ROOT/.hf_home}"
 STREAMCHAT_SOURCE="${STREAMCHAT_SOURCE:-$REPO_ROOT/.cache/streamchat_judge}"
 JUDGE_MODEL="${JUDGE_MODEL:-$(ls -d "$HF_HOME"/hub/models--meta-llama--Meta-Llama-3-8B-Instruct/snapshots/* 2>/dev/null | head -1)}"
 PYTHON_BIN="${PYTHON_BIN:-${CONDA_ENV_PATH:-$REPO_ROOT/.conda/envs/stream35}/bin/python}"
-OUT="reports/streambench_judging/partial_$(basename "$RUN")"
+OUT="${JUDGE_OUT:-reports/streambench_judging/partial_$(basename "$RUN")}"
 mkdir -p "$OUT"
 # Answered questions, without errors, from the checkpoint (a finished run's results file is used as is).
 COUNT=$("$PYTHON_BIN" - "$RUN" "$OUT/answered.json" <<'EOF'
@@ -36,10 +36,12 @@ if final.exists():
 else:
     seen = {}
     for line in (run / 'results_incremental.jsonl').read_text().splitlines():
-        if line.strip():
+        try:
             row = json.loads(line)
-            if not any(m.get('error') for m in row.get('methods', [])):
-                seen[(row['video_index'], row['breakpoint_index'])] = row
+        except ValueError:
+            continue  # blank, or a line a resumed run is still writing
+        if not any(m.get('error') for m in row.get('methods', [])):
+            seen[(row['video_index'], row['breakpoint_index'])] = row
     rows = [seen[k] for k in sorted(seen)]
 out.write_text(json.dumps(dict(config=dict(partial_of=str(run)), results=rows), ensure_ascii=False))
 print(len(rows))

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from main_experiments.tools.benchmark_tables import table
 
-PRED_KEYS = ('pred', 'prediction', 'model_answer', 'response', 'output', 'answer_pred')
+PRED_KEYS = ('predict', 'pred', 'prediction', 'model_answer', 'response', 'output', 'answer_pred')
 GOLD_KEYS = ('answer', 'gt', 'gt_answer', 'ground_truth', 'reference', 'label')
 STOP = set('a an the of to in on at and or is are was were be been it its this that these those with for by from as '
            'he she they his her their there what which who whom when where why how do does did i you we'.split())

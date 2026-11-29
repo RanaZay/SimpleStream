@@ -220,6 +220,8 @@ class Config:
     pool: int = 0             # memory frames tried per question (0 = max_frames); 'scan' keeps at most max_frames
     signals: bool = False     # trace mode: also record competing decision signals for offline replay
     method: str = 'voi'       # 'voi' (PRISM-VoI); reimplemented baselines: 'wrws' (WRWS), 'streamscout' (zero-shot)
+    captions: bool = False    # EfficientStream tricks (lib/minicpm/stream_memory.py): caption memory before the question,
+    hires: bool = False       #   the newest recent frame again as 2x2 tiles; ranking 'es' is its retrieval score
 
 
 def config_from_env():
@@ -303,6 +305,9 @@ def order_candidates(eligible, question, clip, stats, config):
     if config.ranking == 'clip':
         rank_config = replace(pu.config_from_env(), pool=count)
         return pu.rank(eligible, question, clip, stats, rank_config)[:count]
+    if config.ranking == 'es':
+        from lib.minicpm.stream_memory import es_rank
+        return es_rank(eligible, question, clip, stats, count)
     if config.ranking == 'recency':
         return sorted(eligible, key=lambda c: -c['end'])[:count]
     if config.ranking == 'random':  # Seeded by the question, so reruns pick the same frames.
@@ -318,8 +323,18 @@ def select(qa, chunks, recent, prompt, clip, stats, config):
     from lib.minicpm.progressive_arbitration import extract_options, timed as ptimed
     question = pu.question_text(prompt)
     options = extract_options(prompt)
+    base = list(recent.frames)
+    if config.hires:
+        from lib.minicpm.stream_memory import tiles
+        base += tiles(recent.frames[-1])
+    if config.captions:
+        from lib.minicpm import stream_memory as sm
+        from lib.minicpm.progressive_sufficiency import _chunk_temporal_bounds
+        before = min(_chunk_temporal_bounds(c)[0] for c in recent.selected_chunks)
+        prompt = sm.with_captions(sm.caption_memory(qa, clip.video, chunks() if callable(chunks) else chunks, before,
+                                                    clip, stats), prompt)
     ev = Evaluator(qa, prompt, question, options, config)
-    contexts = {0: list(recent.frames)}
+    contexts = {0: base}
     start = time.perf_counter()
     with ptimed(stats, 'reference_uncertainty_ms'):
         se0, info0 = ev.se(0, contexts[0])
@@ -338,7 +353,7 @@ def select(qa, chunks, recent, prompt, clip, stats, config):
             frame = cand['frame'] if cand['frame'].size == recent.frames[0].size else cand['frame'].resize(recent.frames[0].size)
             previous = chain if config.trace else accepted
             trial = sorted(previous + [(cand['end'], frame, cand)], key=lambda x: x[0])
-            contexts[j] = [f for _t, f, _c in trial] + list(recent.frames)
+            contexts[j] = [f for _t, f, _c in trial] + base
             if not options:  # The hypothesis set may grow under the new context; re-score the current one on it.
                 ev.answer(j, contexts[j])
             with ptimed(stats, 'context_uncertainty_ms'):
@@ -386,7 +401,7 @@ def select(qa, chunks, recent, prompt, clip, stats, config):
                 selected_memory_depth=len(accepted), memory_triggered=len(trace) > 1, memory_accepted=bool(accepted),
                 memory_distances=[c['distance'] for _t, _f, c in accepted],
                 memory_times=[c['end'] for _t, _f, c in accepted], vlm_scoring_calls=ev.calls,
-                retrieval_entropy=retrieval_entropy,
+                retrieval_entropy=retrieval_entropy, captions=stats.get('captions_in_memory'),
                 recent_frame_hashes=None, baseline_control=False, _contexts=contexts)
     return final_frames, final, meta
 

@@ -165,7 +165,7 @@ def select(qa, chunks, recent, prompt, clip, stats, config):
         start = time.perf_counter()
         text = generate(qa, content)
         ms = (time.perf_counter() - start) * 1000
-        escalate = not last and ESCALATE.strip('</>') in text
+        escalate = not last and ESCALATE.strip('</>') in text.lower()  # The model also writes Need_more_context.
         trace.append(dict(depth=depth, frames=len(view), escalate=escalate, ms=ms, answer=text))
         if not escalate:
             answer = text.replace('<answer>', '').replace('</answer>', '').strip()

@@ -63,6 +63,10 @@ class Cascade(unittest.TestCase):
         (frames, final, meta), views = self.run_cascade(['B'])
         self.assertEqual((views, final['text'], meta['stop_view'], len(frames)), ([4], 'B', 1, 4))
 
+    def test_escalation_ignores_case(self):
+        (_frames, final, meta), views = self.run_cascade(['Need_more_context', 'A'])
+        self.assertEqual((views, final['text'], meta['stop_view']), ([4, 12], 'A', 2))
+
     def test_escalates_through_nested_views_and_the_last_must_answer(self):
         (frames, final, meta), views = self.run_cascade([ss.ESCALATE, ss.ESCALATE, 'A'])
         self.assertEqual(views, [4, 12, 24])

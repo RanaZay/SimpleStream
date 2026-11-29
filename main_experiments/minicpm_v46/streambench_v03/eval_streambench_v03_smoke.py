@@ -134,10 +134,18 @@ def _load_tasks(
     return tasks
 
 
+ANSWER_STYLES = {
+    "concise": "Give a concise direct answer.",
+    # StreamBench references are full sentences; the same instruction goes to every method.
+    "sentence": "Answer in one complete sentence.",
+}
+
+
 def _build_prompt(question: str) -> str:
+    style = ANSWER_STYLES[os.environ.get("STREAMBENCH_ANSWER_STYLE", "concise")]
     return (
         "Answer the question based on the video frames. "
-        "Give a concise direct answer.\n\n"
+        f"{style}\n\n"
         f"Question: {question}"
     )
 

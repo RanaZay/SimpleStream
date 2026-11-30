@@ -243,6 +243,9 @@ def main():
             accuracy[label + ' (lenient parse)'] = score(lenient_rows(rows, args.benchmark))
             answers[label + ' (lenient parse)'] = per_question(lenient_rows(rows, args.benchmark), args.benchmark)
     for label, directory in judged.items():
+        if not (directory / 'summary.json').exists():
+            print(f'Skipping {label}: {directory} is not judged yet.')
+            continue
         accuracy[label] = streambench_scores(directory)
         answers[label] = per_question_judged(directory)
 

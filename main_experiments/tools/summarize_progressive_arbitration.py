@@ -24,7 +24,7 @@ def distribution(values):
                 p90=pct(.9),p95=pct(.95),p99=pct(.99),std=statistics.pstdev(values))
 
 
-def records(directory):
+def records(directory, dedupe=False):
     rows=[]
     # Single-process OVO runs write the checkpoint at the top level instead of under rank_*/.
     files=sorted(directory.glob('rank_*/results_incremental.jsonl')) or sorted(directory.glob('results_incremental.jsonl'))
@@ -54,6 +54,8 @@ def records(directory):
                 out.append({**row,**child,'pair_key':str(key)})
         else:
             out.append({**row,'pair_key':str(row.get('_key',row.get('question_id',row.get('id',row.get('_index')))))})
+    if dedupe:  # A resumed run re-answers questions that errored before; keep the newest row of each.
+        out=list({r['pair_key']:r for r in out}.values())
     keys=[r['pair_key'] for r in out]
     if len(keys)!=len(set(keys)):
         raise ValueError('Duplicate question keys; refusing mixed/stale output aggregation')

@@ -225,6 +225,8 @@ def main():
     p.add_argument('--judged', action='append', default=[], help='Label=StreamBench judging dir (accuracy)')
     p.add_argument('--output', help='Also write markdown and JSON here (directory)')
     p.add_argument('--baseline', default='Recent-6', help='Label every other method is paired against')
+    p.add_argument('--dedupe', action='store_true',
+                   help='Resumed runs: keep the newest row of a question answered twice (it errored the first time)')
     p.add_argument('--common', action='store_true',
                    help='Score every method on the questions all of them answered (runs stopped at a time limit)')
     args = p.parse_args()
@@ -232,7 +234,7 @@ def main():
 
     accuracy, timing, answers = {}, {}, {}
     for label, directory in runs:
-        rows = records(directory)
+        rows = records(directory, dedupe=args.dedupe)
         timing[label] = latency(rows)
         if args.benchmark == 'streambench':
             continue

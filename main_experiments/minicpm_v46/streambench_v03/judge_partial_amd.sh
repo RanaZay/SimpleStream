@@ -24,9 +24,13 @@ STREAMCHAT_SOURCE="${STREAMCHAT_SOURCE:-$REPO_ROOT/.cache/streamchat_judge}"
 JUDGE_MODEL="${JUDGE_MODEL:-$(ls -d "$HF_HOME"/hub/models--meta-llama--Meta-Llama-3-8B-Instruct/snapshots/* 2>/dev/null | head -1)}"
 PYTHON_BIN="${PYTHON_BIN:-${CONDA_ENV_PATH:-$REPO_ROOT/.conda/envs/stream35}/bin/python}"
 OUT="${JUDGE_OUT:-reports/streambench_judging/partial_$(basename "$RUN")}"
-mkdir -p "$OUT"
+# The judge creates OUT itself; a leftover OUT without a summary is a failed earlier attempt.
+if [[ -d "$OUT" && ! -f "$OUT/summary.md" ]]; then rm -rf "$OUT"; fi
+[[ -d "$OUT" ]] && { echo "$OUT is already judged"; exit 1; }
+ANSWERS="reports/streambench_judging/answers/$(basename "$OUT").json"
+mkdir -p "$(dirname "$ANSWERS")"
 # Answered questions, without errors, from the checkpoint (a finished run's results file is used as is).
-COUNT=$("$PYTHON_BIN" - "$RUN" "$OUT/answered.json" <<'EOF'
+COUNT=$("$PYTHON_BIN" - "$RUN" "$ANSWERS" <<'EOF'
 import json, sys
 from pathlib import Path
 run, out = Path(sys.argv[1]), Path(sys.argv[2])
@@ -51,6 +55,6 @@ echo "Judging $COUNT answered questions from $RUN"
 export TMPDIR="/tmp/$USER/sb_partial_judge_${SLURM_JOB_ID:-local}"
 mkdir -p "$TMPDIR"
 bash main_experiments/minicpm_v46/streambench_v03/submit_author_judge_amd.sh \
-    --results "$OUT/answered.json" --method "$METHOD" --source "$STREAMCHAT_SOURCE" \
+    --results "$ANSWERS" --method "$METHOD" --source "$STREAMCHAT_SOURCE" \
     --judge-model "$JUDGE_MODEL" --output-dir "$OUT" --expected "$COUNT" --allow-inference-errors
 cat "$OUT/summary.md"

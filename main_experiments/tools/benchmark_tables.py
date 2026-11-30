@@ -169,6 +169,21 @@ def headline(items, benchmark):
     return 100 * statistics.mean(groups)
 
 
+def scores_from_items(items, benchmark):
+    """Per-task accuracy and the benchmark's headline from (task, correct) pairs, for a restricted question set."""
+    tasks = {}
+    for task, c in items:
+        tasks.setdefault(task, []).append(c)
+    scores = {t: 100 * statistics.mean(v) for t, v in tasks.items() if t}
+    if benchmark == 'ovo':
+        groups = {name: mean([scores.get(t) for t in members]) for name, members in OVO_GROUPS}
+        groups['Real-Time + Backward'] = mean([groups['Real-Time'], groups['Backward']])
+        groups['Total'] = headline(items, benchmark)
+        return {**scores, **groups}
+    scores['Overall'] = headline(items, benchmark)
+    return scores
+
+
 def paired_test(base, other, benchmark, resamples=2000, seed=0):
     """Accuracy difference (other - base) on shared questions: paired bootstrap 95% CI and exact McNemar p."""
     import math
@@ -210,6 +225,8 @@ def main():
     p.add_argument('--judged', action='append', default=[], help='Label=StreamBench judging dir (accuracy)')
     p.add_argument('--output', help='Also write markdown and JSON here (directory)')
     p.add_argument('--baseline', default='Recent-6', help='Label every other method is paired against')
+    p.add_argument('--common', action='store_true',
+                   help='Score every method on the questions all of them answered (runs stopped at a time limit)')
     args = p.parse_args()
     runs, judged = pairs(args.run), dict(pairs(args.judged))
 
@@ -229,6 +246,11 @@ def main():
         accuracy[label] = streambench_scores(directory)
         answers[label] = per_question_judged(directory)
 
+    if args.common and answers:
+        shared = set.intersection(*(set(v) for v in answers.values()))
+        answers = {label: {k: v[k] for k in shared} for label, v in answers.items()}
+        accuracy = {label: scores_from_items(list(v.values()), args.benchmark) for label, v in answers.items()}
+        print(f'Scored on the {len(shared)} questions every method answered.\n')
     if args.benchmark == 'ovo':
         columns = [t for _g, members in OVO_GROUPS for t in members] + [g for g, _m in OVO_GROUPS] + ['Real-Time + Backward', 'Total']
     elif args.benchmark == 'streamingbench':

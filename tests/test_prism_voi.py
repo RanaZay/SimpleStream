@@ -161,6 +161,19 @@ class Controller(unittest.TestCase):
         self.assertEqual(meta['selected_times'], sorted(meta['selected_times']))
         self.assertEqual((final['text'], meta['format']), ('A', 'mcq'))
 
+    def test_uniform_baseline_samples_the_whole_stream_at_a_fixed_rate(self):
+        many = [dict(frame=frame(i % 90), end=float(i), distance=0.0) for i in range(200)]
+        with patch.object(pv, 'memory_candidates', lambda chunks, recent, cfg: list(many)):
+            frames, final, meta = pv.uniform_select(QA({64: 'B', 51: 'A'}), [], RECENT, MCQ, None, {},
+                                                    pv.Config(method='uniform'))
+        self.assertEqual(len(frames), 64)  # 206 s at 0.5 fps is 103 frames, capped at 64.
+        self.assertEqual(meta['selected_times'][-1], 205.0)  # The newest frame is kept.
+        self.assertEqual(meta['selected_times'], sorted(meta['selected_times']))
+        with patch.object(pv, 'memory_candidates', lambda chunks, recent, cfg: list(many[:96])):
+            frames, _final, meta = pv.uniform_select(QA({51: 'A'}), [], RECENT, MCQ, None, {}, pv.Config(method='uniform'))
+        self.assertEqual(len(frames), 51)  # 102 s at one frame every 2 s.
+        self.assertTrue(all(b - a >= 2.0 for a, b in zip(meta['selected_times'], meta['selected_times'][1:])))
+
     def test_env_overrides(self):
         import os
         with patch.dict(os.environ, {'PRISM_VOI_LAM': '0.3', 'PRISM_VOI_REACH': '120', 'PRISM_VOI_RANKING': 'recency'}):

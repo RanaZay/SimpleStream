@@ -222,6 +222,8 @@ class Config:
     method: str = 'voi'       # 'voi' (PRISM-VoI); reimplemented baselines: 'wrws' (WRWS), 'streamscout' (zero-shot)
     captions: bool = False    # EfficientStream tricks (lib/minicpm/stream_memory.py): caption memory before the question,
     hires: bool = False       #   the newest recent frame again as 2x2 tiles; ranking 'es' is its retrieval score
+    uniform_fps: float = 0.5  # method 'uniform' (the StreamScout/OASIS papers' baseline): frames this far apart ...
+    uniform_max: int = 64     #   ... over the whole stream so far, at most this many (spread evenly when more)
     caption_topk: int = 0     # captions kept: the k most relevant to the question, in time order (0 = all of them)
     caption_note: bool = False  # label the captions as earlier moments that may contain mistakes
 
@@ -476,7 +478,7 @@ def query(qa, video_path, prompt, chunk_duration, fps, recent_frames_only, video
         if config.method == 'streamscout':
             from lib.minicpm.streamscout import select as chooser
         else:
-            chooser = {'voi': select, 'wrws': wrws_select}[config.method]
+            chooser = {'voi': select, 'wrws': wrws_select, 'uniform': uniform_select}[config.method]
         frames, final, meta = chooser(qa, history_chunks, recent, prompt, clip, stats, config)
     sync()
     decode_ms = history.get('ms', 0.0)  # Moved from the algorithm's time to visual preparation.
@@ -618,4 +620,41 @@ def wrws_select(qa, chunks, recent, prompt, clip, stats, config):
                 memory_accepted=bool(from_memory), memory_times=[times[i] for i in from_memory],
                 selected_times=[times[i] for i in keep], trace=[], vlm_scoring_calls=0, recent_frame_hashes=None,
                 baseline_control=False, _contexts={0: final_frames})
+    return final_frames, final, meta
+
+
+def uniform_select(qa, chunks, recent, prompt, clip, stats, config):
+    """The baseline of the StreamScout and OASIS papers: frames sampled uniformly over the whole stream so far, one per
+    1 / uniform_fps seconds ending at the newest frame, at most uniform_max (spread evenly when more). One pass, no
+    retrieval model. Run with a long reach and min_gap 0 so memory covers the whole stream."""
+    from lib.minicpm import prism_unified as pu
+    from lib.minicpm.progressive_arbitration import extract_options, timed as ptimed
+    from lib.minicpm.progressive_sufficiency import _chunk_temporal_bounds
+    question = pu.question_text(prompt)
+    with ptimed(stats, 'retrieval_total_ms'):
+        eligible = memory_candidates(chunks() if callable(chunks) else chunks, recent, config)
+        pool = [(c['frame'], c['end']) for c in eligible]
+        last = max([t for _f, t in pool], default=0.0)
+        recent_times = [_chunk_temporal_bounds(c)[1] for c in recent.selected_chunks] or \
+            [last + 1.0 + i for i in range(len(recent.frames))]
+        pool += list(zip(recent.frames, recent_times))
+        pool.sort(key=lambda p: p[1])
+        step, kept = 1.0 / config.uniform_fps, []
+        for f, t in reversed(pool):  # Newest first, so the newest frame is always in.
+            if not kept or kept[-1][1] - t >= step - 1e-6:
+                kept.append((f, t))
+        kept.reverse()
+        if len(kept) > config.uniform_max:
+            n = config.uniform_max
+            kept = [kept[round(i * (len(kept) - 1) / (n - 1))] for i in range(n)] if n > 1 else kept[-1:]
+        size = recent.frames[0].size
+        final_frames = [f if f.size == size else f.resize(size) for f, _t in kept]
+    start = time.perf_counter()
+    answer = qa.generate_from_frames(final_frames, prompt)
+    final = dict(text=answer, ms=(time.perf_counter() - start) * 1000,
+                 generate_ms=qa._last_model_generate_seconds * 1000, ttft_ms=qa._last_ttft_seconds * 1000)
+    meta = dict(mode='uniform_baseline', config=asdict(config), format='mcq' if extract_options(prompt) else 'open',
+                question_text=question, pool_size=len(pool), selected_times=[t for _f, t in kept],
+                selected_memory_depth=0, memory_triggered=False, memory_accepted=False, trace=[], vlm_scoring_calls=0,
+                recent_frame_hashes=None, baseline_control=True, _contexts={0: final_frames})
     return final_frames, final, meta

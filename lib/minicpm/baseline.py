@@ -658,6 +658,10 @@ def generation_options(qa: Any, downsample_mode: str | None = None) -> dict[str,
 def apply_template(qa: Any, messages: list[dict[str, Any]], downsample_mode: str | None = None,
                    **template_kwargs: Any) -> Any:
     options = processor_options(qa, downsample_mode)
+    if "qwen3.5" in str(getattr(qa, "model_name", "")).lower():
+        # Qwen3.5 thinks by default; answers, option scores and teacher-forced likelihoods all assume a direct reply.
+        template_kwargs.setdefault("enable_thinking", os.environ.get("QWEN35_ENABLE_THINKING", "").strip().lower()
+                                   in {"1", "true", "yes", "on"})
     if not options:
         return qa.processor.apply_chat_template(messages, **template_kwargs)
     try:

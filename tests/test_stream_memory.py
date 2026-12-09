@@ -84,5 +84,25 @@ class Captions(unittest.TestCase):
         self.assertIn('[00:00-00:16] a man cuts wood', sm.with_captions(first, 'Q?'))
 
 
+class CaptionSelection(unittest.TestCase):
+    class TextClip:
+        """Text vectors: 'knife' words point one way, everything else another."""
+        def text_vectors(self, texts):
+            return torch.nn.functional.normalize(torch.tensor([[1.0, 0.1] if 'knife' in t else [0.1, 1.0]
+                                                              for t in texts]), dim=-1)
+
+    def test_relevant_captions_keep_the_closest_in_time_order(self):
+        caps = [(0.0, 8.0, 'a man washes vegetables'), (8.0, 16.0, 'he puts the knife in a drawer'),
+                (16.0, 24.0, 'he sits down'), (24.0, 32.0, 'the knife is on the table')]
+        kept = sm.relevant_captions(caps, 'where is the knife?', self.TextClip(), 2, {})
+        self.assertEqual([c[0] for c in kept], [8.0, 24.0])
+        self.assertEqual(sm.relevant_captions(caps, 'q', self.TextClip(), 0, {}), caps)
+
+    def test_note_labels_captions_as_earlier(self):
+        text = sm.with_captions([(0.0, 8.0, 'a man cooks')], 'Q?', note=True)
+        self.assertIn('earlier moments', text)
+        self.assertIn('[00:00-00:08] a man cooks', text)
+
+
 if __name__ == '__main__':
     unittest.main()

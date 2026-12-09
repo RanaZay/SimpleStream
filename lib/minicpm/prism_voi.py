@@ -222,6 +222,8 @@ class Config:
     method: str = 'voi'       # 'voi' (PRISM-VoI); reimplemented baselines: 'wrws' (WRWS), 'streamscout' (zero-shot)
     captions: bool = False    # EfficientStream tricks (lib/minicpm/stream_memory.py): caption memory before the question,
     hires: bool = False       #   the newest recent frame again as 2x2 tiles; ranking 'es' is its retrieval score
+    caption_topk: int = 0     # captions kept: the k most relevant to the question, in time order (0 = all of them)
+    caption_note: bool = False  # label the captions as earlier moments that may contain mistakes
 
 
 def config_from_env():
@@ -331,8 +333,9 @@ def select(qa, chunks, recent, prompt, clip, stats, config):
         from lib.minicpm import stream_memory as sm
         from lib.minicpm.progressive_sufficiency import _chunk_temporal_bounds
         before = min(_chunk_temporal_bounds(c)[0] for c in recent.selected_chunks)
-        prompt = sm.with_captions(sm.caption_memory(qa, clip.video, chunks() if callable(chunks) else chunks, before,
-                                                    clip, stats), prompt)
+        captions = sm.caption_memory(qa, clip.video, chunks() if callable(chunks) else chunks, before, clip, stats)
+        captions = sm.relevant_captions(captions, question, clip, config.caption_topk, stats)
+        prompt = sm.with_captions(captions, prompt, note=config.caption_note)
     ev = Evaluator(qa, prompt, question, options, config)
     contexts = {0: base}
     start = time.perf_counter()

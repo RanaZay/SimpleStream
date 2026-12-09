@@ -129,8 +129,30 @@ def caption_memory(qa, video, history, before, clip, stats):
     return kept[-MAX_CAPTIONS:]
 
 
-def with_captions(captions, prompt):
+def relevant_captions(captions, question, clip, k, stats):
+    """The k captions closest to the question (MobileCLIP text-text cosine), returned in time order; k <= 0 keeps all.
+
+    Pasting every caption lets a wrong or off-topic caption act as a fact; PRISM retrieves captions as it retrieves frames.
+    """
+    stats['captions_offered'] = len(captions)
+    if k <= 0 or len(captions) <= k:
+        return captions
+    from lib.minicpm.progressive_arbitration import timed
+    with timed(stats, 'caption_rank_ms'):
+        vectors = clip.text_vectors([question] + [text for _s, _e, text in captions])
+        score = (vectors[1:] @ vectors[0]).detach().cpu().tolist()
+        keep = sorted(sorted(range(len(captions)), key=lambda i: -score[i])[:k])
+    stats['captions_in_memory'] = len(keep)
+    return [captions[i] for i in keep]
+
+
+NOTE = ('Captions of earlier moments of the stream (written automatically, they may contain mistakes). '
+        'For what is happening now, rely on the frames above:')
+
+
+def with_captions(captions, prompt, note=False):
     if not captions:
         return prompt
     lines = '\n'.join(f'[{_stamp(s)}-{_stamp(e)}] {text}' for s, e, text in captions)
-    return f'The frames above are the latest moments of a live video stream. Captions of the stream so far:\n{lines}\n\n{prompt}'
+    head = NOTE if note else 'Captions of the stream so far:'
+    return f'The frames above are the latest moments of a live video stream. {head}\n{lines}\n\n{prompt}'

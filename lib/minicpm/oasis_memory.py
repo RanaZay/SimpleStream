@@ -381,12 +381,9 @@ def _render(qa, messages):
         system = messages[0]['content'][0]['text']
         first = dict(messages[1], content=[{'type': 'text', 'text': system}, *messages[1]['content']])
         messages = [first, *messages[2:]]
-    template = dict(tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors='pt')
-    options = dict(downsample_mode=qa.downsample_mode, max_slice_nums=qa.max_slice_nums, use_image_id=False)
-    try:
-        inputs = qa.processor.apply_chat_template(messages, **template, processor_kwargs=options)
-    except TypeError:
-        inputs = qa.processor.apply_chat_template(messages, **template, **options)
+    from lib.minicpm.baseline import apply_template  # MiniCPM image options; Qwen3.5 answers without thinking
+    inputs = apply_template(qa, messages, tokenize=True, add_generation_prompt=True, return_dict=True,
+                            return_tensors='pt')
     return inputs.to(qa.model.device)
 
 
@@ -539,9 +536,10 @@ def warm_up(qa, embedder):
     from PIL import Image
     marker = 'OASIS-SYSTEM-TURN-CHECK'
     try:
-        rendered = qa.processor.apply_chat_template(
-            [{'role': 'system', 'content': [{'type': 'text', 'text': marker}]},
-             {'role': 'user', 'content': [{'type': 'text', 'text': 'hi'}]}], tokenize=False, add_generation_prompt=True)
+        from lib.minicpm.baseline import apply_template
+        rendered = apply_template(
+            qa, [{'role': 'system', 'content': [{'type': 'text', 'text': marker}]},
+                 {'role': 'user', 'content': [{'type': 'text', 'text': 'hi'}]}], tokenize=False, add_generation_prompt=True)
         qa._oasis_system_supported = marker in (rendered if isinstance(rendered, str) else str(rendered))
     except Exception:
         qa._oasis_system_supported = False

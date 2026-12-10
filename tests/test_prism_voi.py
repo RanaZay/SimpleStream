@@ -104,6 +104,40 @@ class Controller(unittest.TestCase):
         generated = qa.generated
         self.assertEqual(generated, 3)  # R, R+h1, R+h1+h2: the chosen context's answer is reused, not regenerated.
 
+    def run_gate(self, unsure, captions_help):
+        """MCQ with the caption gate: the recent frames give dist(unsure); captions give a sharper or flatter one."""
+        from lib.minicpm import stream_memory as sm
+        recent = SimpleNamespace(frames=RECENT.frames, selected_chunks=[object()], final_chunk_ids=RECENT.final_chunk_ids)
+        shown = []
+
+        def option_distribution(qa_, frames, prompt_, options):
+            shown.append('CAPTIONS' in prompt_)
+            probs = dist(unsure) if 'CAPTIONS' not in prompt_ else dist(0.95 if captions_help else 0.3)
+            return probs, max(probs, key=probs.get)
+        with patch.object(pv, 'option_distribution', option_distribution), \
+             patch.object(pv, 'memory_candidates', lambda chunks, recent, cfg: []), \
+             patch.object(sm, 'caption_memory', lambda *a: [(0.0, 1.0, 'a cup')]), \
+             patch.object(sm, 'relevant_captions', lambda caps, *a: caps), \
+             patch.object(sm, 'with_captions', lambda caps, prompt, note=False: 'CAPTIONS\n' + prompt), \
+             patch('lib.minicpm.progressive_sufficiency._chunk_temporal_bounds', lambda c: (0.0, 1.0)), \
+             patch('lib.minicpm.progressive_arbitration.sync', lambda: None):
+            qa = QA({6: 'A'})
+            prompts = []
+            qa.generate_from_frames = lambda frames, prompt: prompts.append(prompt) or 'A'
+            _frames, _final, meta = pv.select(qa, (), recent, MCQ, SimpleNamespace(video='v'), {},
+                                              pv.Config(lam=0.1, captions=True, caption_gate=True))
+        return meta['caption_gate'], shown, prompts[-1]
+
+    def test_caption_gate_keeps_captions_only_when_they_remove_uncertainty(self):
+        gate, shown, final_prompt = self.run_gate(unsure=0.4, captions_help=True)
+        self.assertTrue(gate['used'])
+        self.assertTrue(final_prompt.startswith('CAPTIONS'))
+        gate, shown, final_prompt = self.run_gate(unsure=0.4, captions_help=False)
+        self.assertFalse(gate['used'])
+        self.assertFalse(final_prompt.startswith('CAPTIONS'))
+        gate, shown, final_prompt = self.run_gate(unsure=0.999, captions_help=True)  # Confident: never consulted.
+        self.assertEqual((gate['used'], gate['se_with'], shown), (False, None, [False]))
+
     def test_trace_evaluates_every_candidate_but_answers_like_a_normal_run(self):
         by_frames = {6: dist(0.4), 7: dist(0.8), 8: dist(0.82), 9: dist(0.99)}
         normal, _f, meta_n = self.run_select(QA({7: 'A'}), MCQ, by_frames, pv.Config(lam=0.1))

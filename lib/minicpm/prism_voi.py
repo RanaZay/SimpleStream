@@ -226,6 +226,8 @@ class Config:
     uniform_max: int = 64     #   ... over the whole stream so far, at most this many (spread evenly when more)
     caption_topk: int = 0     # captions kept: the k most relevant to the question, in time order (0 = all of them)
     caption_note: bool = False  # label the captions as earlier moments that may contain mistakes
+    caption_gate: bool = False  # treat the captions as one more piece of memory: tried only when the recent-frames
+                                #   answer is unsure (SE > lam), kept only if they remove more than lam nats of SE
 
 
 def config_from_env():
@@ -268,12 +270,20 @@ class Evaluator:
     def __init__(self, qa, prompt, question, options, config):
         self.qa, self.prompt, self.question, self.options, self.config = qa, prompt, question, options, config
         self.clusters, self.greedy, self.scores, self.calls = None, {}, {}, 0
+        self.prompts = {}  # Contexts that differ from the others in their prompt (the caption gate's trial).
+
+    def adopt(self, key, prompt):
+        """Context `key` (same frames as R, another prompt) becomes the reference context 0 for the rest."""
+        self.prompt = prompt
+        if key in self.greedy:
+            self.greedy[0] = self.greedy.pop(key)
+        self.scores = {(0 if k == key else k, a): v for (k, a), v in self.scores.items() if k != 0}
 
     def answer(self, key, frames):
         """Greedy answer under a context (cached); also the final answer when that context is chosen."""
         if key not in self.greedy:
             start = time.perf_counter()
-            text = self.qa.generate_from_frames(frames, self.prompt)
+            text = self.qa.generate_from_frames(frames, self.prompts.get(key, self.prompt))
             self.greedy[key] = dict(text=text, ms=(time.perf_counter() - start) * 1000,
                                     generate_ms=self.qa._last_model_generate_seconds * 1000,
                                     ttft_ms=self.qa._last_ttft_seconds * 1000)
@@ -281,7 +291,7 @@ class Evaluator:
 
     def se(self, key, frames):
         if self.options:
-            probs, pred = option_distribution(self.qa, frames, self.prompt, self.options)
+            probs, pred = option_distribution(self.qa, frames, self.prompts.get(key, self.prompt), self.options)
             self.calls += 1
             return semantic_entropy_mcq(probs), dict(prediction=pred, probabilities=probs)
         if self.clusters is None:  # Hypotheses come from the reference context R (key 0).
@@ -293,7 +303,7 @@ class Evaluator:
             if all(new not in members for members in self.clusters):
                 self.clusters = cluster_answers([a for c in self.clusters for a in c] + [new], self.qa, self.question)
         missing = [a for c in self.clusters for a in dict.fromkeys(c) if (key, a) not in self.scores]
-        for a, value in answer_logprobs(self.qa, frames, self.prompt, missing).items():
+        for a, value in answer_logprobs(self.qa, frames, self.prompts.get(key, self.prompt), missing).items():
             self.scores[(key, a)] = value
             self.calls += 1
         weights = [sum(math.exp(self.scores[(key, a)]) for a in dict.fromkeys(members)) for members in self.clusters]
@@ -331,19 +341,44 @@ def select(qa, chunks, recent, prompt, clip, stats, config):
     if config.hires:
         from lib.minicpm.stream_memory import tiles
         base += tiles(recent.frames[-1])
-    if config.captions:
+
+    def caption_prompt():
         from lib.minicpm import stream_memory as sm
         from lib.minicpm.progressive_sufficiency import _chunk_temporal_bounds
         before = min(_chunk_temporal_bounds(c)[0] for c in recent.selected_chunks)
         captions = sm.caption_memory(qa, clip.video, chunks() if callable(chunks) else chunks, before, clip, stats)
         captions = sm.relevant_captions(captions, question, clip, config.caption_topk, stats)
-        prompt = sm.with_captions(captions, prompt, note=config.caption_note)
+        return sm.with_captions(captions, prompt, note=config.caption_note)
+
+    if config.captions and not config.caption_gate:
+        prompt = caption_prompt()
     ev = Evaluator(qa, prompt, question, options, config)
     contexts = {0: base}
     start = time.perf_counter()
     with ptimed(stats, 'reference_uncertainty_ms'):
         se0, info0 = ev.se(0, contexts[0])
     trace = [dict(depth=0, se=se0, ms=(time.perf_counter() - start) * 1000, **info0)]
+    gate = None
+    if config.captions and config.caption_gate:
+        # Captions are memory too: consulted only when R leaves the answer unsure, kept only if they pay (as a frame).
+        gate = dict(se_without=se0, se_with=None, used=False)
+        if se0 > config.lam or config.trace:
+            start = time.perf_counter()
+            with ptimed(stats, 'caption_gate_ms'):
+                ev.prompts['captions'] = with_text = caption_prompt()
+                if not options:
+                    ev.answer('captions', base)
+                se_c, info_c = ev.se('captions', base)
+                if not options:
+                    se0, _ = ev.se(0, base)  # The hypothesis set may have grown; R is re-scored on it.
+                    gate['se_without'] = se0
+            gate.update(se_with=se_c, used=se0 - se_c > config.lam, ms=(time.perf_counter() - start) * 1000,
+                        info=info_c, answer=ev.greedy.get('captions', {}).get('text'))
+            if gate['used']:
+                ev.adopt('captions', with_text)
+                prompt, se0 = with_text, se_c
+                trace[0] = dict(trace[0], se=se_c)
+        stats['captions_in_memory'] = stats.get('captions_in_memory') if gate['used'] else 0
     accepted, current, se_current, stop = [], 0, se0, 'confident'
     retrieval_entropy = None
     chain, chain_se = [], se0  # Trace mode: every candidate is added cumulatively, the decision is replayed after.
@@ -406,7 +441,7 @@ def select(qa, chunks, recent, prompt, clip, stats, config):
                 selected_memory_depth=len(accepted), memory_triggered=len(trace) > 1, memory_accepted=bool(accepted),
                 memory_distances=[c['distance'] for _t, _f, c in accepted],
                 memory_times=[c['end'] for _t, _f, c in accepted], vlm_scoring_calls=ev.calls,
-                retrieval_entropy=retrieval_entropy, captions=stats.get('captions_in_memory'),
+                retrieval_entropy=retrieval_entropy, captions=stats.get('captions_in_memory'), caption_gate=gate,
                 recent_frame_hashes=None, baseline_control=False, _contexts=contexts)
     return final_frames, final, meta
 

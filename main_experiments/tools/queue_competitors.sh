@@ -5,6 +5,8 @@
 # Methods: recent6 (newest 6 frames), streamscout (zero-shot cascade), wrws, oasis (paper setting), uniform (0.5 fps over
 # the whole stream, at most 64 frames). StreamScout, WRWS and uniform search the whole stream. StreamBench uses
 # one-sentence answers for every method and runs on 4 GPUs in shards. Every job is appended to reports/competitor_jobs.tsv.
+# BENCHES limits the benchmarks (e.g. BENCHES="ovo streamingbench" on an account without the StreamBench judge model);
+# QOS picks the Slurm QOS (default gtqos).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 R=$PWD
@@ -15,7 +17,9 @@ EMB=$(ls -d "$R"/.hf_home/hub/models--Qwen--Qwen3-Embedding-0.6B/snapshots/* | h
 BASE="ALL,QA_MODEL=$MODEL,NUM_PROCESSES=4,PROGRESSIVE_ARBITRATION_TMP_ROOT=/tmp/$USER,PYTHONPATH=$R/.pydeps/mobileclip,MINICPM_PSM_CLIP_MODEL=open_clip:MobileCLIP-S2:datacompdr,OASIS_EMBEDDING_MODEL=$EMB"
 WHOLE="PRISM_VOI_REACH=100000,PRISM_VOI_HORIZON=100000,PRISM_VOI_MIN_GAP=0"
 SB="STREAMBENCH_SHARDS=4,STREAMBENCH_ANSWER_STYLE=sentence"
-GPU4="--qos=gtqos --gres=gpu:4 --cpus-per-task=32 --mem=200G"
+BENCHES="${BENCHES:-ovo streamingbench streambench}"
+QOS="${QOS:-gtqos}"
+GPU4="--qos=$QOS --gres=gpu:4 --cpus-per-task=32 --mem=200G"
 M=main_experiments/minicpm_v46
 log() { printf '%s\t%s\t%s\t%s\n' "$MODEL" "$1" "$2" "$3" | tee -a reports/competitor_jobs.tsv; }
 for method in $METHODS; do
@@ -26,6 +30,7 @@ for method in $METHODS; do
     *) echo "unknown method $method" >&2; exit 2 ;;
   esac
   for bench in ovo streamingbench; do
+    [[ " $BENCHES " == *" $bench "* ]] || continue
     case $method in
       recent6) launcher=$M/$bench/submit_progressive_arbitration_exact_recent_amd.sh ;;
       oasis) launcher=$M/$bench/submit_oasis_paper_amd.sh ;;
@@ -34,11 +39,12 @@ for method in $METHODS; do
     id=$(sbatch --parsable $GPU4 --time=12:00:00 --job-name="c_${TAG}_${method}_${bench}" --export="$BASE,$vars" "$launcher")
     log "$method" "$bench" "$id"
   done
+  [[ " $BENCHES " == *" streambench "* ]] || continue
   case $method in
     recent6)
       id=$(sbatch --parsable $GPU4 --time=08:00:00 --job-name="c_${TAG}_${method}_streambench" \
            --export="$BASE,$vars,$SB" $M/streambench_v03/submit_progressive_arbitration_exact_recent_amd.sh)
-      judge=$(sbatch --parsable --qos=gtqos --dependency=afterany:$id --job-name="c_${TAG}_${method}_judge" \
+      judge=$(sbatch --parsable --qos=$QOS --dependency=afterany:$id --job-name="c_${TAG}_${method}_judge" \
               --export="ALL,JUDGE_OUT=reports/streambench_judging/recent6_$id" \
               $M/streambench_v03/judge_partial_amd.sh "reports/progressive_arbitration/streambench_v03/recent6_$id" prism)
       log "$method" streambench "$id (judge $judge)" ;;

@@ -383,8 +383,9 @@ def select(qa, chunks, recent, prompt, clip, stats, config):
     retrieval_entropy = None
     chain, chain_se = [], se0  # Trace mode: every candidate is added cumulatively, the decision is replayed after.
     if se0 > config.lam or config.trace:  # Otherwise no single frame could pay for itself.
+        history = chunks() if callable(chunks) else chunks  # Decoded before the timer: decoding is visual preparation.
         with ptimed(stats, 'retrieval_total_ms'):
-            eligible = memory_candidates(chunks() if callable(chunks) else chunks, recent, config)
+            eligible = memory_candidates(history, recent, config)
             candidates = order_candidates(eligible, question, clip, stats, config)
         stop = 'no_candidates' if not candidates else 'cap_reached'
         base_depth = 0
@@ -518,7 +519,8 @@ def query(qa, video_path, prompt, chunk_duration, fps, recent_frames_only, video
     sync()
     decode_ms = history.get('ms', 0.0)  # Moved from the algorithm's time to visual preparation.
     stats['broad_history_decode_ms'] = decode_ms
-    stats['retrieval_total_ms'] = stats.get('retrieval_total_ms', 0.0) - decode_ms
+    # Retrieval timers never include the decode: every chooser decodes before starting its retrieval timer.
+    stats['retrieval_excludes_decode'] = True
     stats['total_visual_preparation_ms'] += decode_ms
     upkeep_ms = stats.get('stream_upkeep_ms', 0.0)  # Work a stream does as it arrives (StreamScout's captions).
     stats['PRISM_algorithmic_latency_ms'] = (time.perf_counter() - algorithm_start) * 1000 - decode_ms - upkeep_ms
@@ -635,8 +637,9 @@ def wrws_select(qa, chunks, recent, prompt, clip, stats, config):
     from lib.minicpm import prism_unified as pu
     from lib.minicpm.progressive_arbitration import extract_options, timed as ptimed
     question = pu.question_text(prompt)
+    history = chunks() if callable(chunks) else chunks  # Decoded before the timer: decoding is visual preparation.
     with ptimed(stats, 'retrieval_total_ms'):
-        eligible = memory_candidates(chunks() if callable(chunks) else chunks, recent, config)
+        eligible = memory_candidates(history, recent, config)
         similarities, times = _pool_scores(eligible, recent, question, clip, stats)
         alpha, fused = wrws_fusion(similarities, times)
         frames = [c['frame'] for c in eligible] + list(recent.frames)
@@ -666,8 +669,9 @@ def uniform_select(qa, chunks, recent, prompt, clip, stats, config):
     from lib.minicpm.progressive_arbitration import extract_options, timed as ptimed
     from lib.minicpm.progressive_sufficiency import _chunk_temporal_bounds
     question = pu.question_text(prompt)
+    history = chunks() if callable(chunks) else chunks  # Decoded before the timer: decoding is visual preparation.
     with ptimed(stats, 'retrieval_total_ms'):
-        eligible = memory_candidates(chunks() if callable(chunks) else chunks, recent, config)
+        eligible = memory_candidates(history, recent, config)
         pool = [(c['frame'], c['end']) for c in eligible]
         last = max([t for _f, t in pool], default=0.0)
         recent_times = [_chunk_temporal_bounds(c)[1] for c in recent.selected_chunks] or \

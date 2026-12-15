@@ -103,8 +103,19 @@ def streambench_scores(judged_dir):
     return scores
 
 
+def retrieval_fixed(row):
+    """Timing of a row, with runs before 2026-12 corrected: they subtracted the decode of older frames from the
+    retrieval timer even when (StreamScout, captions) the decode had happened outside it, so retrieval went negative."""
+    _p, meta, t = profile(row)
+    config = meta.get('config') or {}
+    if (t and 'retrieval_total_ms' in t and not t.get('retrieval_excludes_decode')
+            and (config.get('method') == 'streamscout' or config.get('captions'))):
+        t = dict(t, retrieval_total_ms=t['retrieval_total_ms'] + (t.get('broad_history_decode_ms') or 0.0))
+    return t
+
+
 def latency(rows):
-    timings = [profile(r)[2] for r in rows if profile(r)[2]]
+    timings = [t for t in (retrieval_fixed(r) for r in rows) if t]
     def value(t, key):
         if key == 'first_token':
             if t.get('request_to_answer_first_token_ms') is not None:

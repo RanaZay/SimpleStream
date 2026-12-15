@@ -95,7 +95,8 @@ def main():
             picks, third, n = {}, 0, 0
             for k in keys:
                 p0, p1 = ref[k][2], s[k][3]
-                if not p0 or not p1 or set(p0) != set(p1):
+                # Only option-letter distributions fuse; open-ended rows store cluster probabilities as a list.
+                if not isinstance(p0, dict) or not isinstance(p1, dict) or not p0 or set(p0) != set(p1):
                     picks[k] = right0[k]
                     continue
                 n += 1

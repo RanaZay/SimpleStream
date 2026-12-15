@@ -11,6 +11,9 @@ memory answer is that run's se_final. Rules (thresholds fitted on one half of th
 and the two halves averaged, so the gain is not fitted to the questions it is scored on):
   switch(t, m): use the memory answer when SE(recent) > t and SE(memory) <= SE(recent) - m.
   min-SE:       the answer with the lowest SE among recent and every run.
+  fuse (MCQ):   combine the option distributions of the recent frames and of memory (mean, or product of experts) and
+                take the top option. Scored where the fused option equals one of the two runs' answers (their
+                correctness is known); a third option counts as wrong, and how often that happens is printed.
 Also prints the oracle (either right) for scale.
 """
 import argparse
@@ -35,7 +38,13 @@ def load(path, benchmark):
     se = {}
     for key, r in zip(correct, rows):  # per_question keeps row order
         meta = profile(r)[1]
-        se[key] = (meta.get('se_reference'), meta.get('se_final'))
+        trace = meta.get('trace') or []
+        first = (trace[0].get('probabilities') if trace else None) or None
+        final = None
+        for row in trace:  # The final context is the last tried context whose SE is the run's final SE.
+            if row.get('probabilities') and meta.get('se_final') is not None and abs(row['se'] - meta['se_final']) < 1e-9:
+                final = row['probabilities']
+        se[key] = (meta.get('se_reference'), meta.get('se_final'), first, final)
     return correct, se
 
 
@@ -81,6 +90,24 @@ def main():
         options = [(se0[k], 0, right0[k])] + [(s[k][1], i + 1, c[k][1]) for i, (_l, c, s) in enumerate(runs)]
         picks[k] = min(options)[2]
     out.append(('min-SE over all', score(keys, base, picks, a.benchmark)))
+    for label, c, s in runs:
+        for how in ('mean', 'product'):
+            picks, third, n = {}, 0, 0
+            for k in keys:
+                p0, p1 = ref[k][2], s[k][3]
+                if not p0 or not p1 or set(p0) != set(p1):
+                    picks[k] = right0[k]
+                    continue
+                n += 1
+                fused = {o: (p0[o] + p1[o]) / 2 if how == 'mean' else p0[o] * p1[o] for o in p0}
+                top, a0, a1 = max(fused, key=fused.get), max(p0, key=p0.get), max(p1, key=p1.get)
+                if top == a1:
+                    picks[k] = c[k][1]
+                elif top == a0:
+                    picks[k] = right0[k]
+                else:
+                    picks[k], third = False, third + 1
+            out.append((f'fuse-{how} {label} ({n} MCQ, {third} third-option)', score(keys, base, picks, a.benchmark)))
     width = max(len(n) for n, _v in out) + 2
     for name, value in out:
         print(f'{name:<{width}}{value:7.2f}  ({value - out[0][1]:+.2f})')

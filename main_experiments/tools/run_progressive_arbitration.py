@@ -11,6 +11,12 @@ import sys
 import time
 from types import SimpleNamespace
 
+# Model-side settings, fixed for every reported run unless overridden (ablations of the backbone itself):
+# PA_RECENT_FRAMES   newest frames given to the model (default 6; EfficientStream keeps a 32-chunk window)
+# PA_DOWNSAMPLE_MODE MiniCPM visual-token compression (default 16x; 4x keeps 4 times more tokens per frame)
+# PA_MAX_SLICE_NUMS  MiniCPM high-resolution slices per frame (default 1)
+RECENT = os.environ.get('PA_RECENT_FRAMES', '6')
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
 from lib.minicpm.progressive_arbitration import CONFIG, MODE, BASELINE_MODE, DEFINITION, SYSTEM_DEFINITION
@@ -41,7 +47,7 @@ def specification(bench, limit=0):
             names = ([f"{row['id']}_{j}.mp4" for j in range(len(row['test_info']))]
                      if 'test_info' in row else [f"{row['id']}.mp4"])
             tasks.extend(dict(video_path=str(Path(videos)/name)) for name in names)
-        args = ['--anno_path',annotation,'--chunked_dir',videos,'--recent_frames_only','6',
+        args = ['--anno_path',annotation,'--chunked_dir',videos,'--recent_frames_only',RECENT,
                 '--chunk_duration','1','--fps','1','--max_qa_tokens','256']
         if limit:
             args += ['--max_samples_total',str(limit)]
@@ -52,7 +58,7 @@ def specification(bench, limit=0):
         mod = importlib.import_module(prefix+'streamingbench.eval_baseline_dist')
         tasks,_ = mod._load_tasks(annotation,videos)
         return prefix+'streamingbench.eval_adaptive_dist', ['--anno-path',annotation,'--video-dir',videos,
-            '--recent-frames-only','6','--context-time','-1','--max-samples',str(limit),'--max-qa-tokens','256'],tasks
+            '--recent-frames-only',RECENT,'--context-time','-1','--max-samples',str(limit),'--max-qa-tokens','256'],tasks
     if bench == 'streambench_v03':
         annotation = path('STREAMBENCH_V03_ANNOTATIONS','data/streambench_v0_3/streaming_bench_v0.3.json')
         videos = path('STREAMBENCH_V03_DATA_ROOT','data/streambench_v0_3')
@@ -82,7 +88,7 @@ def specification(bench, limit=0):
         if len(tasks) != 500 or len({t['video_id'] for t in tasks}) != 500:
             raise ValueError('EgoSchema requires exactly 500 unique labeled subset videos')
         args = ['--annotation-json',annotation,'--video-dir',videos,'--dataset-name','Subset']
-    return mod.__name__,args+['--recent-frames-only','6','--max-samples',str(limit),'--max-qa-tokens','256'],tasks
+    return mod.__name__,args+['--recent-frames-only',RECENT,'--max-samples',str(limit),'--max-qa-tokens','256'],tasks
 
 
 def run_shards(command, env, output, shards):
@@ -163,7 +169,7 @@ def main():
         mode = prism_voi.MODE
     job = os.environ.get('SLURM_JOB_ID',str(time.time_ns()))
     output = ROOT/'reports/progressive_arbitration'/args.benchmark/(
-        'recent6_' if mode==BASELINE_MODE else 'oasis_paper_' if oasis_paper else 'recent6_oasis_' if oasis
+        f'recent{RECENT}_' if mode==BASELINE_MODE else 'oasis_paper_' if oasis_paper else 'recent6_oasis_' if oasis
         else 'prism_voi_' if voi else 'shallowstream_' if shallowstream else 'prism_unified_' if unified else 'prism_')
     output = output.with_name(output.name+job)
     resume = os.environ.get('RESUME_DIR')
@@ -179,9 +185,10 @@ def main():
         output.mkdir(parents=True,exist_ok=False)
     env = dict(os.environ)
     env.update(MINICPM_ADAPTIVE_MODE=mode, STREAMBENCH_PRISM_MODE=mode,
-        MINICPM_ADAPTIVE_MIN_WINDOW='6',MINICPM_ADAPTIVE_MID_WINDOW='6',MINICPM_ADAPTIVE_MAX_WINDOW='6',
+        MINICPM_ADAPTIVE_MIN_WINDOW=RECENT,MINICPM_ADAPTIVE_MID_WINDOW=RECENT,MINICPM_ADAPTIVE_MAX_WINDOW=RECENT,
         MINICPM_EXACT_RECENT_CANDIDATE_FPS='4.0',MINICPM_PSM_EXACT_RECENT_PRESERVE_SOURCE_IDS='1',
-        QWEN_EXACT_RECENT_DECODE='0',MINICPM_DOWNSAMPLE_MODE='16x',MINICPM_MAX_SLICE_NUMS='1',
+        QWEN_EXACT_RECENT_DECODE='0',MINICPM_DOWNSAMPLE_MODE=os.environ.get('PA_DOWNSAMPLE_MODE','16x'),
+        MINICPM_MAX_SLICE_NUMS=os.environ.get('PA_MAX_SLICE_NUMS','1'),
         MINICPM_SEED='42',PYTHONHASHSEED='42',ATTN_IMPLEMENTATION='sdpa')
     if args.benchmark == 'streambench_v03' and env.get('STREAMBENCH_ONLY_KEYS'):
         extra += ['--only-keys', env['STREAMBENCH_ONLY_KEYS']]

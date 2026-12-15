@@ -11,7 +11,8 @@ Prints, per Forward subtask:
       latch-k   (SSR/CRR) once 'yes' was answered at k consecutive probes, later probes answer 'yes';
       cummax    (REC)     the count answered at a probe is at least the largest count answered before;
       runmax-k  (REC)     the count is the largest count seen in k consecutive probes (a count must persist);
-and the OVO Forward / Total change, other groups unchanged.
+and the OVO Forward / Total change, other groups unchanged. 'always yes' / 'always no' are the label-prior baselines a
+latch must beat to count as more than a prior.
 """
 import argparse
 import collections
@@ -94,6 +95,7 @@ def main():
             mono[task] += monotone(gt)
             variants = {'as answered': pred}
             variants.update({f'latch-{k}': latch(pred, k) for k in (1, 2, 3)})
+            variants.update({'always yes': [True] * len(pred), 'always no': [False] * len(pred)})  # label-prior baselines
             for name, values in variants.items():
                 rules[task][name] += [bool(v) == bool(g) for v, g in zip(values, gt)]
     print('Ground truth monotone over probes: ' + ', '.join(f'{t} {mono[t]}/{total[t]}' for t in sorted(total)))

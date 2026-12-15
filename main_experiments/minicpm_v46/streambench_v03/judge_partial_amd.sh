@@ -39,7 +39,12 @@ if final.exists():
     rows = json.loads(final.read_text())['results']
 else:
     seen = {}
-    for line in (run / 'results_incremental.jsonl').read_text().splitlines():
+    # A sharded run (STREAMBENCH_SHARDS) keeps one checkpoint per shard folder.
+    parts = [p for p in [run / 'results_incremental.jsonl', *sorted(run.glob('shard_*/results_incremental.jsonl'))] if p.exists()]
+    if not parts:
+        raise SystemExit(f'no results_incremental.jsonl in {run} or its shard_* folders')
+    lines = [line for p in parts for line in p.read_text().splitlines()]
+    for line in lines:
         try:
             row = json.loads(line)
         except ValueError:

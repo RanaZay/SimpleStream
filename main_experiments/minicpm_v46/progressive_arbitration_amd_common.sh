@@ -4,6 +4,15 @@ set -euo pipefail
 REPO_ROOT="${REPO_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
 cd "$REPO_ROOT"
 PYTHON_BIN="${PYTHON_BIN:-${CONDA_ENV_PATH:-$REPO_ROOT/.conda/envs/stream35}/bin/python}"
+# Accounts keep the env in different places (repo .conda on fahad.khan, ~/miniconda3 on salman.khan); a job submitted
+# from a shell without CONDA_ENV_PATH used to die in 1 s. Fall back to the first stream35 env that exists.
+if [[ ! -x "$PYTHON_BIN" ]]; then
+    for candidate in "$REPO_ROOT/.conda/envs/stream35" "$HOME/miniconda3/envs/stream35" "$HOME/.conda/envs/stream35"; do
+        if [[ -x "$candidate/bin/python" ]]; then PYTHON_BIN="$candidate/bin/python"; break; fi
+    done
+fi
+[[ -x "$PYTHON_BIN" ]] || { echo "No stream35 python found (set CONDA_ENV_PATH); tried $PYTHON_BIN" >&2; exit 2; }
+echo "python: $PYTHON_BIN"
 export PYTHONNOUSERSITE=1 PYTHONFAULTHANDLER=1
 export ROCM_HOME="${ROCM_HOME:-/opt/rocm}"
 export PATH="$ROCM_HOME/bin:$PATH"

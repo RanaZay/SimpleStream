@@ -55,3 +55,12 @@ def test_question_set_comparison_names_the_field_that_differs():
     a = [('t', 'v1', '1', 'q1', 'A'), ('t', 'v2', '1', 'q2', 'A')]
     out = compare(a, [a[0], ('t', 'v2', '1', 'q2', 'B')])
     assert 'identical in both: 1' in out and '1 match if "answer_gt" is ignored' in out and '0 match if "video" is ignored' in out
+
+
+def test_cosmetic_differences_are_not_counted_as_different_questions():
+    from main_experiments.tools.compare_question_sets import normal, real_differences
+    a = [('Object Perception', 'v1', '0:05:39', 'What is it?', 'A'), ('Counting', 'v2', '00:00:10', 'How many cups are shown?', 'B')]
+    b = [('Object Recognition', 'v1', '00:05:39', 'What is  it', 'A'), ('Counting', 'v2', '00:00:10', 'How many cups are there?', 'C')]
+    assert normal(a[0]) == normal(b[0]) and normal(a[1]) != normal(b[1])
+    out = real_differences(a, b)
+    assert 'same question: 1' in out and 'wording + right option: 1' in out and 'no counterpart: 0' in out

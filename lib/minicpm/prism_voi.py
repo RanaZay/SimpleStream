@@ -26,6 +26,7 @@ def answer_logprob(qa, frames, prompt, answer):
     """Mean per-token log-probability of `answer` as the assistant reply (teacher forcing, one forward)."""
     import torch
     from lib.minicpm.progressive_sufficiency import _build_minicpm_inputs
+    from lib.minicpm.baseline import generation_options
     base = _build_minicpm_inputs(qa, frames, prompt).input_ids[0]
     inputs = _build_minicpm_inputs(qa, frames, prompt, assistant_text=answer)
     ids = inputs.input_ids[0]
@@ -36,7 +37,7 @@ def answer_logprob(qa, frames, prompt, answer):
     # Locate the answer's own tokens after the shared prefix (the template may add e.g. an empty think block first).
     start, end = _answer_span(qa, ids, prefix, answer)
     with torch.inference_mode():
-        logits = qa.model(**inputs, use_cache=False, return_dict=True).logits[0].float()
+        logits = qa.model(**inputs, **generation_options(qa), use_cache=False, return_dict=True).logits[0].float()
     logp = torch.log_softmax(logits[start - 1:end - 1], dim=-1)
     target = ids[start:end].to(logp.device)
     return float(logp.gather(1, target[:, None]).mean())
@@ -63,6 +64,7 @@ def answer_logprobs(qa, frames, prompt, answers):
     """
     import torch
     from lib.minicpm.progressive_sufficiency import _build_minicpm_inputs
+    from lib.minicpm.baseline import generation_options
     answers = list(dict.fromkeys(answers))
     if len(answers) < 2 or os.environ.get('PRISM_VOI_PREFIX_CACHE', '').strip().lower() not in ('1', 'true', 'yes'):
         return {a: answer_logprob(qa, frames, prompt, a) for a in answers}
@@ -82,7 +84,7 @@ def answer_logprobs(qa, frames, prompt, answers):
     keep = {k: v[:, :shared] if torch.is_tensor(v) and v.dim() == 2 and v.shape[1] == base_ids.numel() else v
             for k, v in base.items()}
     with torch.inference_mode():
-        prefix_cache = qa.model(**keep, use_cache=True, return_dict=True).past_key_values
+        prefix_cache = qa.model(**keep, **generation_options(qa), use_cache=True, return_dict=True).past_key_values
         out = {}
         device = base_ids.device
         for a in answers:
@@ -140,6 +142,7 @@ def same_meaning(qa, question, a, b):
     """The frozen VLM (text only) judges whether two answers to `question` mean the same: P(yes) > P(no)."""
     import torch
     from lib.minicpm.progressive_sufficiency import _build_minicpm_inputs
+    from lib.minicpm.baseline import generation_options
     tokenizer = qa.processor.tokenizer
     yes = tokenizer.encode('yes', add_special_tokens=False)[0]
     no = tokenizer.encode('no', add_special_tokens=False)[0]
@@ -147,7 +150,7 @@ def same_meaning(qa, question, a, b):
     for x, y in ((a, b), (b, a)):  # Both orders, as bidirectional entailment requires.
         inputs = _build_minicpm_inputs(qa, [], EQUIVALENCE_PROMPT.format(question=question, a=x, b=y))
         with torch.inference_mode():
-            logits = qa.model(**inputs, use_cache=False, return_dict=True).logits[0, -1].float()
+            logits = qa.model(**inputs, **generation_options(qa), use_cache=False, return_dict=True).logits[0, -1].float()
         votes.append(bool(logits[yes] > logits[no]))
     return all(votes)
 
@@ -578,12 +581,13 @@ def insufficiency(qa, frames, prompt):
     """StreamScout-style self-assessment: the frozen VLM's P(no) to "is the evidence enough?" (yes/no renormalised)."""
     import torch
     from lib.minicpm.progressive_sufficiency import _build_minicpm_inputs
+    from lib.minicpm.baseline import generation_options
     tokenizer = qa.processor.tokenizer
     yes = tokenizer.encode('yes', add_special_tokens=False)[0]
     no = tokenizer.encode('no', add_special_tokens=False)[0]
     inputs = _build_minicpm_inputs(qa, frames, SUFFICIENCY_PROMPT.format(prompt=prompt))
     with torch.inference_mode():
-        logits = qa.model(**inputs, use_cache=False, return_dict=True).logits[0, -1].float()
+        logits = qa.model(**inputs, **generation_options(qa), use_cache=False, return_dict=True).logits[0, -1].float()
     pair = torch.softmax(torch.stack([logits[yes], logits[no]]), dim=0)
     return float(pair[1])
 

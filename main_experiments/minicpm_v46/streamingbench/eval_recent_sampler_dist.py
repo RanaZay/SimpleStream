@@ -135,7 +135,7 @@ def _image_sha256(image: Image.Image) -> str:
 
 def _make_targets(sampler: str, ts_sec: float, count: int) -> list[float]:
     if sampler == "current_recent6":
-        return [ts_sec - offset for offset in (5.0, 4.0, 3.0, 2.0, 1.0, 0.0)]
+        return [ts_sec - float(offset) for offset in range(count - 1, -1, -1)]  # one frame per second
     if sampler == "uniform_dense6":
         return [ts_sec - 3.0 + i * (3.0 / max(1, count - 1)) for i in range(count)]
     raise ValueError(f"Unsupported recent sampler: {sampler}")

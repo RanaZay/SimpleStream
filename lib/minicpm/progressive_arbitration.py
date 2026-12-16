@@ -313,7 +313,8 @@ def score_context(qa, frames, prompt, options, clip, stats, depth):
 
 def select(qa, chunks, recent, prompt, clip, stats, control=False, scorer=score_context):
     recent_count = len(recent.frames)
-    if not 1 <= recent_count <= CONFIG.recent:
+    # The controller is fixed at six recent frames; only the recent-frames control takes other windows (PA_RECENT_FRAMES).
+    if recent_count < 1 or (recent_count > CONFIG.recent and not control):
         raise ValueError(f'Recent context must contain 1..{CONFIG.recent} available frames, got {recent_count}')
     if len({f.size for f in recent.frames}) != 1:
         raise ValueError('Recent frame geometry differs; refusing to alter the exact baseline backbone')
@@ -354,7 +355,7 @@ def select(qa, chunks, recent, prompt, clip, stats, control=False, scorer=score_
     with timed(stats, 'final_context_assembly_ms'):
         frames = [c['normalized_frame'] for c in accepted] + list(recent.frames)
         assert [image_key(f) for f in frames[-recent_count:]] == original_hashes
-        assert len(accepted) <= 3 and len(frames) <= 9
+        assert len(accepted) <= 3 and len(frames) == len(accepted) + recent_count
         assert len({c['hash'] for c in accepted}) == len(accepted)
         assert all(c['hash'] not in original_hashes for c in accepted)
         assert all(c['distance'] > 0 for c in accepted)
@@ -449,9 +450,10 @@ def query(qa, video_path, prompt, chunk_duration, fps, recent_frames_only, video
             with timed(stats,'broad_history_decode_ms'):
                 chunks, backend = decode_video_to_chunks_qwen(video_path,chunk_duration,fps,CONFIG.horizon+6,
                                                               video_start=video_start,video_end=video_end)
-        start = max(0.,video_end-6.) if video_end is not None else video_start
+        window = int(recent_frames_only) if control else CONFIG.recent
+        start = max(0.,video_end-float(window)) if video_end is not None else video_start
         with timed(stats,'recent6_decode_ms'):
-            recent = select_exact_current_recent_frames(qa,video_path,chunk_duration,fps,6,video_start=start,video_end=video_end)
+            recent = select_exact_current_recent_frames(qa,video_path,chunk_duration,fps,window,video_start=start,video_end=video_end)
     finally:
         if saved is not None:
             os.environ['QWEN_EXACT_RECENT_DECODE'] = saved

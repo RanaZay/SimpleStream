@@ -112,5 +112,44 @@ class IntegratedController(unittest.TestCase):
             self.assertEqual(result.profile_metadata['progressive_arbitration']['broad_history_decode_ms'], 0.)
 
 
+    def test_control_window_follows_requested_frames(self):
+        """PA_RECENT_FRAMES=N really gives the model N frames, one per second, ending at the question."""
+        from main_experiments.minicpm_v46.streamingbench.eval_recent_sampler_dist import _make_targets
+        self.assertEqual(_make_targets('current_recent6', 60., 6), [55., 56., 57., 58., 59., 60.])
+        self.assertEqual(_make_targets('current_recent6', 60., 32), [float(t) for t in range(29, 61)])
+        for count in (6, 16, 32):
+            recent = SimpleNamespace(frames=[chunk(i, i).frames[0] for i in range(count)],
+                final_chunk_ids=list(range(count)), downsample_mode=None, selected_chunks=[], cdas_metadata={})
+            qa = SimpleNamespace(_progressive_arbitration_clip=SimpleNamespace(begin=lambda video: None),
+                _progressive_arbitration_warm=True, _last_model_generate_seconds=0.,
+                _last_preprocess_seconds=0., _last_ttft_seconds=0., _last_num_vision_tokens=396,
+                generate_from_frames=lambda *a, **k: 'A')
+            with ExitStack() as stack:
+                stack.enter_context(patch.dict(os.environ, MINICPM_ADAPTIVE_MODE=pa.BASELINE_MODE))
+                stack.enter_context(patch.object(pa, 'sync', lambda: None))
+                select = stack.enter_context(patch('main_experiments.minicpm_v46.streamingbench.eval_prism_exact_recent_dist.select_exact_current_recent_frames', return_value=recent))
+                stack.enter_context(patch('lib.minicpm.baseline._reset_gpu_memory_peaks', return_value={}))
+                stack.enter_context(patch('lib.minicpm.baseline._capture_gpu_memory', return_value={}))
+                stack.enter_context(patch('lib.minicpm.baseline._build_profile', return_value={'gpu_peak_allocated_mb':0., 'gpu_peak_reserved_mb':0.}))
+                result, _ = pa.query(qa, 'test.mp4', 'Question: test\nOptions:\nA. one\nB. two', 1., 1., count, video_end=60.)
+            self.assertEqual(select.call_args.args[4], count)
+            self.assertEqual(select.call_args.kwargs['video_start'], 60. - count)
+            self.assertEqual(result.num_frames, count)
+
+    def test_option_scoring_passes_compression_mode(self):
+        """The scoring forward must use the same token compression as the prompt, or the token counts do not match."""
+        import torch
+        from lib.minicpm import progressive_sufficiency as ps
+        seen = {}
+        def model(**kwargs):
+            seen.update(kwargs)
+            return SimpleNamespace(logits=torch.zeros(1, 1, 8))
+        tokenizer = SimpleNamespace(encode=lambda text, add_special_tokens: [ord(text) - 64])
+        qa = SimpleNamespace(model=model, processor=SimpleNamespace(tokenizer=tokenizer), backbone='minicpm', downsample_mode='4x')
+        with patch.object(ps, '_build_minicpm_inputs', lambda *a, **k: {}):
+            ps._score_options(qa, [], 'q', [dict(letter='A', text='x'), dict(letter='B', text='y')])
+        self.assertEqual(seen['downsample_mode'], '4x')
+
+
 if __name__=='__main__':
     unittest.main()

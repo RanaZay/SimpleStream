@@ -37,7 +37,7 @@ class PrefixScoring(unittest.TestCase):
         torch.manual_seed(0)
         config = LlamaConfig(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
                              num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=256)
-        self.qa = SimpleNamespace(model=LlamaForCausalLM(config).eval(), processor=SimpleNamespace(tokenizer=Tokenizer()))
+        self.qa = SimpleNamespace(backbone='hf', model=LlamaForCausalLM(config).eval(), processor=SimpleNamespace(tokenizer=Tokenizer()))
 
     def test_cached_scores_match_one_forward_per_answer(self):
         answers = ['a cup', 'a red cup', 'two pens', 'a cup']

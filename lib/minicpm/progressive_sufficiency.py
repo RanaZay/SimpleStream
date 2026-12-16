@@ -369,6 +369,7 @@ def _sequence_option_logits(
 ) -> tuple[torch.Tensor, float]:
     """Fallback to teacher-forced label likelihood when labels are not one token."""
 
+    from lib.minicpm.baseline import generation_options  # the forward must use the prompt's compression mode
     base_ids = _build_minicpm_inputs(qa, frames, prompt).input_ids[0]
     scores: list[torch.Tensor] = []
     forward_t0 = time.perf_counter()
@@ -383,7 +384,7 @@ def _sequence_option_logits(
             raise RuntimeError(
                 "Could not isolate assistant option tokens for sequence-likelihood scoring"
             )
-        outputs = qa.model(**inputs, use_cache=False, return_dict=True)
+        outputs = qa.model(**inputs, **generation_options(qa), use_cache=False, return_dict=True)
         log_probs = torch.log_softmax(outputs.logits[0].float(), dim=-1)
         positions = torch.arange(prefix - 1, int(input_ids.numel()) - 1, device=log_probs.device)
         targets = input_ids[prefix:].to(log_probs.device)
@@ -432,6 +433,7 @@ def _score_options(
     prompt: str,
     options: list[dict[str, str]],
 ) -> dict[str, Any]:
+    from lib.minicpm.baseline import generation_options  # the forward must use the prompt's compression mode
     tokenizer = qa.processor.tokenizer
     token_ids: dict[str, int] = {}
     direct_logits_valid = True
@@ -447,7 +449,7 @@ def _score_options(
     if direct_logits_valid:
         inputs = _build_minicpm_inputs(qa, frames, prompt)
         forward_t0 = time.perf_counter()
-        outputs = qa.model(**inputs, use_cache=False, return_dict=True)
+        outputs = qa.model(**inputs, **generation_options(qa), use_cache=False, return_dict=True)
         _synchronize_gpu_devices()
         forward_ms = (time.perf_counter() - forward_t0) * 1000.0
         logits = outputs.logits[0, -1].float()

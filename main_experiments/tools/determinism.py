@@ -31,11 +31,15 @@ def configure_determinism(seed: int | str | None = None) -> int:
         if hasattr(torch.backends, "cudnn"):
             torch.backends.cudnn.benchmark = False
             torch.backends.cudnn.deterministic = True
-        torch.use_deterministic_algorithms(True, warn_only=True)
-        # Deterministic mode also fills every torch.empty() with NaN. Contexts past ~4k tokens then gave NaN logits on
-        # ROCm (Qwen replies '!!!!', SE read as 0). The fill only exposes memory reads; it does not change kernels.
+        # PA_DETERMINISM: '' = on, without PyTorch's NaN fill of new memory; 'fill' = with it (PyTorch's default, used by
+        # every run before 2026-12-17); 'off' = deterministic kernels off. PA_SDPA=math: plain attention kernel only.
+        mode = os.environ.get("PA_DETERMINISM", "").strip().lower()
+        torch.use_deterministic_algorithms(mode != "off", warn_only=True)
         import torch.utils.deterministic
-        torch.utils.deterministic.fill_uninitialized_memory = False
+        torch.utils.deterministic.fill_uninitialized_memory = mode == "fill"
+        if os.environ.get("PA_SDPA", "").strip().lower() == "math":
+            torch.backends.cuda.enable_flash_sdp(False)
+            torch.backends.cuda.enable_mem_efficient_sdp(False)
     except Exception:
         pass
 

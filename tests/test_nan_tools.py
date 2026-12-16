@@ -25,6 +25,35 @@ def test_deterministic_mode_does_not_fill_memory_with_nan():
     subprocess.run([sys.executable, '-c', code], cwd=ROOT, check=True)
 
 
+def test_first_invalid_names_the_layer_that_created_the_nan():
+    from lib.minicpm.nan_trace import first_invalid
+
+    class Bad(torch.nn.Module):
+        def forward(self, x):
+            return x / 0 * 0
+    model = torch.nn.Sequential(torch.nn.Linear(2, 2), Bad(), torch.nn.Linear(2, 2))
+    with first_invalid(model) as found:
+        model(torch.ones(1, 2))
+    assert found == ['1 (Bad) inputs [(1, 2)]']
+
+
+def test_trace_reports_a_repeated_failure(capsys):
+    from types import SimpleNamespace
+    from lib.minicpm import nan_trace
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.bad = torch.nn.Linear(2, 2)
+            torch.nn.init.constant_(self.bad.weight, float('nan'))
+
+        def forward(self, x, use_cache, return_dict):
+            return SimpleNamespace(logits=self.bad(x))
+    nan_trace.trace(Model(), dict(x=torch.ones(1, 1, 2)), {}, '8 frames')
+    out = capsys.readouterr().out
+    assert out.count('INVALID') == 4 and 'bad (Linear)' in out
+
+
 def test_invalid_reply_is_token_zero_repeated():
     from lib.minicpm.baseline import invalid_reply
     assert invalid_reply(torch.zeros(256, dtype=torch.long))

@@ -467,6 +467,10 @@ def _score_options(
             )
             scoring_mechanism = "minimal_one_token_decode_fallback"
     if not bool(torch.isfinite(selected_logits).all()):  # NaN would read as zero entropy, i.e. full confidence.
+        from lib.minicpm import nan_trace
+        if nan_trace.enabled() and direct_logits_valid:
+            nan_trace.trace(qa.model, inputs, generation_options(qa),
+                            f"{len(frames)} frames, {int(inputs['input_ids'].shape[1])} tokens")
         raise FloatingPointError(f"Invalid option logits from {len(frames)} frames ({scoring_mechanism})")
     probabilities_tensor = torch.softmax(selected_logits, dim=0)
     probabilities = {

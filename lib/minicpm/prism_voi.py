@@ -231,6 +231,9 @@ class Config:
     caption_note: bool = False  # label the captions as earlier moments that may contain mistakes
     caption_gate: bool = False  # treat the captions as one more piece of memory: tried only when the recent-frames
                                 #   answer is unsure (SE > lam), kept only if they remove more than lam nats of SE
+    caption_propose: bool = False  # open-ended, with caption_gate: always let the captions propose an answer. Sampled
+                                   #   SE only sees answers R itself produces, so it is 0 when R is confidently wrong;
+                                   #   a differing proposal joins the hypotheses, R is re-scored, the same test decides
 
 
 def config_from_env():
@@ -365,7 +368,9 @@ def select(qa, chunks, recent, prompt, clip, stats, config):
     if config.captions and config.caption_gate:
         # Captions are memory too: consulted only when R leaves the answer unsure, kept only if they pay (as a frame).
         gate = dict(se_without=se0, se_with=None, used=False)
-        if se0 > config.lam or config.trace:
+        propose = config.caption_propose and not options  # MCQ hypotheses are the options: already complete.
+        gate['se_sampled'] = se0  # Before any proposal joins the hypotheses.
+        if se0 > config.lam or config.trace or propose:
             start = time.perf_counter()
             with ptimed(stats, 'caption_gate_ms'):
                 ev.prompts['captions'] = with_text = caption_prompt()

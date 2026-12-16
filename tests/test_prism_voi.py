@@ -138,6 +138,39 @@ class Controller(unittest.TestCase):
         gate, shown, final_prompt = self.run_gate(unsure=0.999, captions_help=True)  # Confident: never consulted.
         self.assertEqual((gate['used'], gate['se_with'], shown), (False, None, [False]))
 
+    def run_open_gate(self, caption_answer, p_recent, p_captions, **config):
+        """Open-ended and confidently wrong: every sample from R says 'a cup'. p_* = likelihood of each answer."""
+        from lib.minicpm import stream_memory as sm
+        recent = SimpleNamespace(frames=RECENT.frames, selected_chunks=[object()], final_chunk_ids=RECENT.final_chunk_ids)
+        qa = QA({})
+        qa.generate_from_frames = lambda frames, prompt: caption_answer if 'CAPTIONS' in prompt else 'a cup'
+        score = lambda qa_, frames, prompt, answers: {
+            a: math.log((p_captions if 'CAPTIONS' in prompt else p_recent)[a]) for a in answers}
+        with patch.object(pv, 'sample_answers', lambda qa_, frames, prompt, m: ('a cup', ['a cup'] * m)), \
+             patch.object(pv, 'cluster_answers', lambda answers, qa_=None, q=None: [[a] for a in dict.fromkeys(answers)]), \
+             patch.object(pv, 'answer_logprobs', score), \
+             patch.object(pv, 'memory_candidates', lambda chunks, recent, cfg: []), \
+             patch.object(sm, 'caption_memory', lambda *a: [(0.0, 1.0, 'a pen')]), \
+             patch.object(sm, 'relevant_captions', lambda caps, *a: caps), \
+             patch.object(sm, 'with_captions', lambda caps, prompt, note=False: 'CAPTIONS\n' + prompt), \
+             patch('lib.minicpm.progressive_sufficiency._chunk_temporal_bounds', lambda c: (0.0, 1.0)), \
+             patch('lib.minicpm.progressive_arbitration.sync', lambda: None):
+            _frames, final, meta = pv.select(qa, (), recent, OPEN, SimpleNamespace(video='v'), {},
+                                             pv.Config(lam=0.0, captions=True, caption_gate=True, **config))
+        return final['text'], meta['caption_gate']
+
+    def test_captions_can_propose_an_answer_the_recent_frames_never_sample(self):
+        soft, sharp = {'a cup': 0.5, 'a pen': 0.3}, {'a cup': 0.05, 'a pen': 0.9}
+        text, gate = self.run_open_gate('a pen', soft, sharp)  # Default: sampled SE is 0, captions are never read.
+        self.assertEqual((text, gate['se_with'], gate['used']), ('a cup', None, False))
+        text, gate = self.run_open_gate('a pen', soft, sharp, caption_propose=True)
+        self.assertEqual((text, gate['se_sampled'], gate['used']), ('a pen', 0.0, True))
+        self.assertGreater(gate['se_without'], gate['se_with'])
+        text, gate = self.run_open_gate('a pen', sharp | {'a cup': 0.9, 'a pen': 0.05}, soft, caption_propose=True)
+        self.assertEqual((text, gate['used']), ('a cup', False))  # The proposal is less certain than R: rejected.
+        text, gate = self.run_open_gate('a cup', soft, sharp, caption_propose=True)
+        self.assertEqual((text, gate['used']), ('a cup', False))  # Same answer: nothing to resolve.
+
     def test_trace_evaluates_every_candidate_but_answers_like_a_normal_run(self):
         by_frames = {6: dist(0.4), 7: dist(0.8), 8: dist(0.82), 9: dist(0.99)}
         normal, _f, meta_n = self.run_select(QA({7: 'A'}), MCQ, by_frames, pv.Config(lam=0.1))

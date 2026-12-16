@@ -599,6 +599,9 @@ class RecentWindowQAModel:
             else generated_ids[0]
         ]
         self._last_generated_tokens = int(trimmed[0].numel())
+        if invalid_reply(trimmed[0]):
+            raise FloatingPointError(f"Invalid logits: token 0 repeated {self._last_generated_tokens} times "
+                                     f"({prompt_length} prompt tokens)")
         return self.processor.batch_decode(
             trimmed,
             skip_special_tokens=True,
@@ -637,6 +640,21 @@ class RecentWindowQAModel:
             downsample_mode=effective_downsample_mode,
             **inputs,
         )
+
+
+def invalid_reply(token_ids: Any, least: int = 16) -> bool:
+    """Greedy decoding from NaN logits emits token 0 until the length limit ('!!!!' on Qwen)."""
+    return int(token_ids.numel()) >= least and not bool(token_ids.any())
+
+
+class RaiseOnInvalidLogits:
+    """Logits processor for sampling: NaN probabilities abort the whole GPU process on ROCm, an exception does not."""
+
+    def __call__(self, input_ids: Any, scores: Any) -> Any:
+        if bool(torch.isnan(scores).any()):
+            raise FloatingPointError(f"Invalid logits while sampling ({input_ids.shape[1]} tokens, "
+                                     f"{input_ids.shape[0]} samples)")
+        return scores
 
 
 def is_minicpm(qa: Any) -> bool:

@@ -9,7 +9,6 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from main_experiments.tools.count_broken_replies import broken
-from main_experiments.tools.nan_probe import first_invalid
 
 
 def test_broken_reply_detection():
@@ -17,17 +16,53 @@ def test_broken_reply_detection():
     assert not broken('A') and not broken('') and not broken(None) and not broken('The answer is A!!!')
 
 
-def test_first_invalid_names_the_layer_that_created_the_nan():
-    class Bad(torch.nn.Module):
-        def forward(self, x, attention_mask=None):
-            return x / 0 * 0
-    model = torch.nn.Sequential(torch.nn.Linear(2, 2), Bad(), torch.nn.Linear(2, 2))
-    with first_invalid(model) as found:
-        model(torch.ones(1, 2))
-    assert found == ['1 (Bad)']
-    with first_invalid(torch.nn.Sequential(torch.nn.Linear(2, 2))) as found:
-        pass
-    assert found == []
+def test_deterministic_mode_does_not_fill_memory_with_nan():
+    code = ("import sys; sys.path.insert(0, '.');"
+            "from main_experiments.tools.determinism import configure_determinism; configure_determinism();"
+            "import torch, torch.utils.deterministic as d;"
+            "assert torch.are_deterministic_algorithms_enabled();"
+            "assert not d.fill_uninitialized_memory")
+    subprocess.run([sys.executable, '-c', code], cwd=ROOT, check=True)
+
+
+def test_invalid_reply_is_token_zero_repeated():
+    from lib.minicpm.baseline import invalid_reply
+    assert invalid_reply(torch.zeros(256, dtype=torch.long))
+    assert not invalid_reply(torch.zeros(1, dtype=torch.long)) and not invalid_reply(torch.arange(256))
+
+
+def test_sampling_from_nan_raises_instead_of_aborting():
+    import pytest
+    from transformers import GPT2Config, GPT2LMHeadModel
+    from lib.minicpm.baseline import RaiseOnInvalidLogits
+    model = GPT2LMHeadModel(GPT2Config(vocab_size=20, n_positions=32, n_embd=8, n_layer=1, n_head=1)).eval()
+    ids = torch.ones(1, 4, dtype=torch.long)
+    options = dict(max_new_tokens=2, do_sample=True, num_return_sequences=3, pad_token_id=0)
+    torch.manual_seed(0)
+    plain = model.generate(ids, **options)
+    torch.manual_seed(0)
+    assert torch.equal(plain, model.generate(ids, logits_processor=[RaiseOnInvalidLogits()], **options))
+    with torch.no_grad():
+        model.transformer.wte.weight.fill_(float('nan'))
+    with pytest.raises(FloatingPointError):
+        model.generate(ids, logits_processor=[RaiseOnInvalidLogits()], **options)
+
+
+def test_nan_option_scores_raise_instead_of_reading_as_confidence(monkeypatch):
+    import pytest
+    from types import SimpleNamespace
+    from lib.minicpm import progressive_sufficiency as ps
+    tokenizer = SimpleNamespace(encode=lambda text, add_special_tokens=False: [ord(text) - ord('A')])
+    monkeypatch.setattr(ps, '_build_minicpm_inputs', lambda *a, **k: {})
+    monkeypatch.setattr(ps, '_synchronize_gpu_devices', lambda: None)
+    options = [dict(letter='A', text='x'), dict(letter='B', text='y')]
+
+    def qa(value):
+        return SimpleNamespace(backbone='hf', processor=SimpleNamespace(tokenizer=tokenizer),
+                               model=lambda **k: SimpleNamespace(logits=torch.full((1, 1, 4), value)))
+    assert ps._score_options(qa(1.0), [], 'q', options)['option_probabilities'] == {'A': 0.5, 'B': 0.5}
+    with pytest.raises(FloatingPointError):
+        ps._score_options(qa(float('nan')), [], 'q', options)
 
 
 def test_count_tool_fallback_uses_reference_reply(tmp_path):

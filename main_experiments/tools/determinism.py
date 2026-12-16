@@ -32,6 +32,10 @@ def configure_determinism(seed: int | str | None = None) -> int:
             torch.backends.cudnn.benchmark = False
             torch.backends.cudnn.deterministic = True
         torch.use_deterministic_algorithms(True, warn_only=True)
+        # Deterministic mode also fills every torch.empty() with NaN. Contexts past ~4k tokens then gave NaN logits on
+        # ROCm (Qwen replies '!!!!', SE read as 0). The fill only exposes memory reads; it does not change kernels.
+        import torch.utils.deterministic
+        torch.utils.deterministic.fill_uninitialized_memory = False
     except Exception:
         pass
 

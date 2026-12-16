@@ -40,7 +40,10 @@ def answer_logprob(qa, frames, prompt, answer):
         logits = qa.model(**inputs, **generation_options(qa), use_cache=False, return_dict=True).logits[0].float()
     logp = torch.log_softmax(logits[start - 1:end - 1], dim=-1)
     target = ids[start:end].to(logp.device)
-    return float(logp.gather(1, target[:, None]).mean())
+    value = float(logp.gather(1, target[:, None]).mean())
+    if math.isnan(value):
+        raise FloatingPointError(f'Invalid logits while scoring an answer ({int(ids.numel())} tokens)')
+    return value
 
 
 def _answer_span(qa, ids, prefix, answer):
@@ -117,9 +120,10 @@ def sample_answers(qa, frames, prompt, m, max_new_tokens=32, temperature=1.0):
     inputs = _build_minicpm_inputs(qa, frames, prompt)
     length = int(inputs['input_ids'].shape[1])
     tokenizer = qa.processor.tokenizer
-    from lib.minicpm.baseline import generation_options
+    from lib.minicpm.baseline import RaiseOnInvalidLogits, generation_options
     with torch.inference_mode():
         out = qa.model.generate(**inputs, **generation_options(qa), max_new_tokens=max_new_tokens,
+                                logits_processor=[RaiseOnInvalidLogits()],
                                 do_sample=True, temperature=temperature, top_p=1.0, num_return_sequences=m,
                                 pad_token_id=tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id)
     samples = []

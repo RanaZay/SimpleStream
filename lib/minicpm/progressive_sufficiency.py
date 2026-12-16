@@ -466,6 +466,8 @@ def _score_options(
                 qa, frames, prompt, options, exc
             )
             scoring_mechanism = "minimal_one_token_decode_fallback"
+    if not bool(torch.isfinite(selected_logits).all()):  # NaN would read as zero entropy, i.e. full confidence.
+        raise FloatingPointError(f"Invalid option logits from {len(frames)} frames ({scoring_mechanism})")
     probabilities_tensor = torch.softmax(selected_logits, dim=0)
     probabilities = {
         letter: float(probabilities_tensor[index].item()) for index, letter in enumerate(letters)

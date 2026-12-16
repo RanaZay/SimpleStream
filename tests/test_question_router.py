@@ -1,0 +1,37 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from main_experiments.tools.question_router import classify, question_text  # noqa: E402
+
+
+def test_classifier_reads_only_the_wording():
+    assert classify('What is the person holding right now?') == 'now'
+    assert classify('What color is the car?') == 'now'
+    assert classify('What did the person put in the drawer?') == 'past'
+    assert classify('What is the person holding now that was on the table before?') == 'past'
+    assert classify('What was the text that is currently shown?') == 'now'
+    assert classify(question_text(dict(task='REC', activity='jump'))) == 'past'
+    assert classify(question_text(dict(task='SSR', step='cut the paper'))) == 'now'
+
+
+def test_router_end_to_end(tmp_path):
+    def run(name, correct):
+        rows = [dict(id=1, task='OCR', question='What is written now?', response='A', ground_truth='A' if correct[0] else 'B'),
+                dict(id=2, task='EPM', question='Where did I put it?', response='A', ground_truth='A' if correct[1] else 'B'),
+                dict(id=3, task='REC', activity='jump', test_info=[dict(response='2', count=2 if correct[2] else 3)])]
+        (tmp_path / name).mkdir()
+        (tmp_path / name / 'results_incremental.jsonl').write_text('\n'.join(map(json.dumps, rows)))
+        return str(tmp_path / name)
+    tool = [sys.executable, str(ROOT / 'main_experiments/tools/question_router.py'), '--benchmark', 'ovo']
+    prism = str(tmp_path / 'prism.json')
+    subprocess.run(tool + ['--export', run('prism', (1, 0, 0)), '--to', prism], check=True)
+    assert 'What' not in Path(prism).read_text()
+    out = subprocess.run(tool + ['--recent6', run('r6', (1, 0, 0)), '--more', 'Recent-16=' + run('r16', (0, 1, 1)),
+                                 '--prism', prism, '--examples', '1'], check=True, capture_output=True, text=True).stdout
+    line = next(x for x in out.splitlines() if x.startswith('| now: Recent-6, past: Recent-16 '))
+    assert '| 100.00 | +66.67' in line
+    assert 'agrees with Real-Time/Backward labels on 100.0%' in out

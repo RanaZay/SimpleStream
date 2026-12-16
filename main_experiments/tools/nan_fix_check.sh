@@ -38,4 +38,9 @@ long=$(cat "$dir"/rank_*/results_incremental.jsonl 2>/dev/null | grep -c -E '"nu
 echo "=== real run: $invalid invalid of $rows answers (was 31 of 120); $long answers used 8+ frames"
 grep -h '\[nan-trace\]' "$log" | head -4
 (( rows >= 115 )) || tail -20 "$log"
-if (( layer == 0 && invalid == 0 && rows >= 115 )); then echo "FIX CHECK PASSED"; else echo "FIX CHECK FAILED"; exit 1; fi
+if (( layer == 0 && invalid == 0 && rows >= 115 )); then
+  if [[ -s reports/worker/after_check.txt ]]; then  # runs for the held nodes that had to wait for this check
+    ( flock 9; cat reports/worker/after_check.txt >> reports/worker/tasks.txt; : > reports/worker/after_check.txt ) 9>reports/worker/tasks.txt.lock
+  fi
+  echo "FIX CHECK PASSED"
+else echo "FIX CHECK FAILED"; exit 1; fi

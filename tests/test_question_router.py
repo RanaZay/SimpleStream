@@ -35,3 +35,16 @@ def test_router_end_to_end(tmp_path):
     line = next(x for x in out.splitlines() if x.startswith('| now: Recent-6, past: Recent-16 '))
     assert '| 100.00 | +66.67' in line
     assert 'agrees with Real-Time/Backward labels on 100.0%' in out
+
+
+def test_questions_are_matched_by_content_not_by_position(tmp_path):
+    def run(name, order):
+        rows = [dict(_index=i, _key=str(i), video=f'v{q}', time_stamp='1', task_type='t', question=f'Is it {q}?', answer_gt='A',
+                     correct=q == 0) for i, q in enumerate(order)]
+        (tmp_path / name).mkdir()
+        (tmp_path / name / 'results_incremental.jsonl').write_text('\n'.join(map(json.dumps, rows)))
+        return str(tmp_path / name)
+    out = subprocess.run([sys.executable, str(ROOT / 'main_experiments/tools/question_router.py'), '--benchmark', 'streamingbench',
+                          '--recent6', run('a', (0, 1, 2)), '--more', 'Other=' + run('b', (2, 1, 0))],
+                         check=True, capture_output=True, text=True).stdout
+    assert next(x for x in out.splitlines() if x.startswith('| Other for all')).count('0 / 0') == 1

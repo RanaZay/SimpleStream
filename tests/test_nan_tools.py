@@ -54,8 +54,10 @@ def test_trace_reports_a_repeated_failure(capsys):
     assert out.count('INVALID') == 4 and 'bad (Linear)' in out
 
 
-def test_split_patch_embedding_matches_the_full_layer():
-    from lib.minicpm.patch_embed_fix import CHUNK, KEEP, split_patch_embedding
+def test_split_patch_embedding_matches_the_full_layer(monkeypatch):
+    from lib.minicpm import patch_embed_fix as fix
+    monkeypatch.setattr(fix, 'LIMIT', 200)  # 2 output channels: up to 100 patches take the original path
+    monkeypatch.setattr(fix, 'CHUNK', 32)
 
     class Model(torch.nn.Module):
         def __init__(self):
@@ -65,15 +67,15 @@ def test_split_patch_embedding_matches_the_full_layer():
             self.other = torch.nn.Conv3d(1, 2, 1)
     model = Model()
     proj, sizes = model.patch_embed.proj, []
-    small, large = torch.randn(KEEP, 1, 2, 2, 2), torch.randn(KEEP + 337, 1, 2, 2, 2)
+    small, large = torch.randn(100, 1, 2, 2, 2), torch.randn(101, 1, 2, 2, 2)
     with torch.no_grad():
         want_small, want_large = proj(small), proj(large)
         original = proj.forward
         proj.forward = lambda x: (sizes.append(len(x)), original(x))[1]
-        assert split_patch_embedding(model) == 1
-        assert torch.equal(proj(small), want_small) and sizes == [KEEP]
+        assert fix.split_patch_embedding(model) == 1
+        assert torch.equal(proj(small), want_small) and sizes == [100]
         assert torch.allclose(proj(large), want_large, atol=1e-6)
-    assert max(sizes[1:]) <= CHUNK and sum(sizes[1:]) == len(large)
+    assert sizes[1:] == [32, 32, 32, 5]
 
 
 def test_invalid_reply_is_token_zero_repeated():

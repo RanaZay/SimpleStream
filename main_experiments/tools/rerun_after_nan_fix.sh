@@ -1,9 +1,11 @@
 #!/bin/bash
 # Rerun every OVO-Bench / StreamingBench run that had invalid (NaN) replies. nan_fix_check.sh goes first and all reruns
-# wait for it (afterok), so none starts unless the fix works. Run it once.
+# wait for it (afterok), so none starts unless the fix works. The four OASIS runs, the slowest, go to the held nodes'
+# task list (gpu_worker.sh, 3 days) once the check passes. Run it once.
 #   bash main_experiments/tools/rerun_after_nan_fix.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+mkdir -p reports/worker
 CHECK=$(sbatch --parsable main_experiments/tools/nan_fix_check.sh)
 echo "fix check: $CHECK (logs/nan_fix_check-$CHECK.out)"
 WAIT="--dependency=afterok:$CHECK --kill-on-invalid-dep=yes"
@@ -25,4 +27,7 @@ submit $SMALL prism ovo PRISM_VOI_LAM=0 submit_prism_voi_amd.sh  # its Streaming
 for m in $BIG $SMALL; do for b in ovo streamingbench; do submit $m streamscout $b "PRISM_VOI_METHOD=streamscout,$WHOLE" submit_prism_voi_amd.sh; done; done
 for m in $BIG $SMALL; do for b in ovo streamingbench; do submit $m capgate $b "$GATE" submit_prism_voi_amd.sh; done; done
 for b in ovo streamingbench; do submit Qwen/Qwen3-VL-8B-Instruct uniform $b "PRISM_VOI_METHOD=uniform,$WHOLE" submit_prism_voi_amd.sh; done
-for m in $BIG $SMALL; do for b in ovo streamingbench; do submit $m oasis $b "PRISM_OASIS=paper,OASIS_EMBEDDING_MODEL=$EMB" submit_oasis_paper_amd.sh; done; done
+for m in $SMALL $BIG; do for b in ovo streamingbench; do
+  echo "oasis_$(basename "$m" | tr 'A-Z.' 'a-z_')_$b|QA_MODEL=$m PRISM_OASIS=paper OASIS_EMBEDDING_MODEL=$EMB|$M/$b/submit_oasis_paper_amd.sh"
+done; done > reports/worker/after_check.txt
+echo "for the held nodes, once the check passes:"; cut -d'|' -f1 reports/worker/after_check.txt

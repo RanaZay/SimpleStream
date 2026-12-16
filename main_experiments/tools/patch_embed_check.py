@@ -36,16 +36,17 @@ def main():
     configure_determinism()
     import torch
     import torch.utils.deterministic as deterministic
-    from lib.minicpm.patch_embed_fix import _split
+    from lib.minicpm.patch_embed_fix import LIMIT as WORK_LIMIT, split_forward
     failed = []
     for name in sys.argv[1:]:
         layer = load_layer(name).to(torch.bfloat16)
         weight, bias = layer.weight.detach().float().flatten(1), layer.bias.detach().float()
         layer = layer.cuda()
-        split = _split(layer.forward)
+        split = split_forward(layer)
+        edge = WORK_LIMIT // layer.out_channels  # the largest input that still takes the original path
         print(f'\n{name}: relative error (NaN = invalid), worst of 3', flush=True)
         print('| Patches | old, NaN fill | old, no fill | new |\n|---:|---:|---:|---:|')
-        for n in sorted({2304 * f for f in FRAMES} | {16384, 16464}):
+        for n in sorted({2304 * f for f in FRAMES} | {16384, 16464, edge, edge + 1}):
             x = (torch.rand(n, *layer.weight.shape[1:], generator=torch.Generator().manual_seed(n)) * 2 - 1).bfloat16()
             want = x.float().flatten(1) @ weight.T + bias
             x, row = x.cuda(), []

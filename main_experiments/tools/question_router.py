@@ -15,6 +15,7 @@ Main tests: "now: Recent-6, past: Recent-16" against Recent-6, and "now: PRISM, 
 """
 import argparse
 import collections
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -52,12 +53,30 @@ def question_text(row):
     return row.get('question') or ''
 
 
+def answers_by_question(rows, benchmark):
+    """{key: (task, correct, row)} with keys that mean the same question in every account.
+
+    StreamingBench's _index is a position in the question file, and two accounts can hold that file in a different order,
+    so questions are matched by their content (hashed). Questions that cannot be told apart that way are left out.
+    """
+    out, repeated = {}, set()
+    for r in rows:
+        (key, (task, correct)), = per_question([r], benchmark).items()
+        if benchmark != 'ovo':
+            parts = [r.get(f) for f in ('video', 'time_stamp', 'task_type', 'question', 'answer_gt')]
+            key = hashlib.sha1(json.dumps(parts).encode()).hexdigest()[:20]
+        if key in out:
+            repeated.add(key)
+        out[key] = (task, correct, r)
+    return {k: v for k, v in out.items() if k not in repeated}
+
+
 def load(path, benchmark):
     """{key: (task, correct)} from a run directory or an exported file."""
     path = Path(path)
     if path.is_file():
         return {k: (t, bool(c)) for k, (t, c) in json.loads(path.read_text()).items()}
-    return per_question(records(path, dedupe=True), benchmark)
+    return {k: v[:2] for k, v in answers_by_question(records(path, dedupe=True), benchmark).items()}
 
 
 def route(kinds, now, past):
@@ -80,15 +99,19 @@ def main():
         Path(a.to).chmod(0o644)
         print(f'wrote {len(data)} questions to {a.to}')
         return
-    rows = records(Path(a.recent6), dedupe=True)
-    runs = {'Recent-6': per_question(rows, a.benchmark)}
-    keyed = {k: r for r in rows for k in per_question([r], a.benchmark)}
+    found = answers_by_question(records(Path(a.recent6), dedupe=True), a.benchmark)
+    runs = {'Recent-6': {k: v[:2] for k, v in found.items()}}
+    keyed = {k: v[2] for k, v in found.items()}
     runs.update({label: load(path, a.benchmark) for label, path in pairs(a.more)})
     if a.prism:
         runs['PRISM'] = load(a.prism, a.benchmark)
     keys = sorted(set.intersection(*(set(r) for r in runs.values())))
     runs = {label: {k: r[k] for k in keys} for label, r in runs.items()}
     base = runs['Recent-6']
+    for label, r in runs.items():
+        wrong = sum(r[k][0] != base[k][0] for k in keys)
+        if wrong or not keys:
+            raise SystemExit(f'{label}: {wrong} of {len(keys)} questions have another task than in Recent-6; not the same questions')
     text = {k: question_text(keyed[k]) for k in keys}
     kinds = {k: classify(text[k]) for k in keys}
     print(f'## {a.benchmark}: {len(keys)} shared questions, {sum(v == "past" for v in kinds.values())} classified as past; '

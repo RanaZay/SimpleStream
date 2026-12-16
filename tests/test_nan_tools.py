@@ -40,7 +40,8 @@ def test_count_tool_fallback_uses_reference_reply(tmp_path):
     run = write('r', [dict(_key='s::0', _index=0, task_type='t', response='!' * 200, correct=False, num_frames=7),
                       dict(_key='s::1', _index=1, task_type='t', response='A', correct=True, num_frames=6)])
     out = subprocess.run([sys.executable, str(ROOT / 'main_experiments/tools/count_broken_replies.py'), '--benchmark',
-                          'streamingbench', '--run', f'base={base}', '--run', f'run={run}'],
+                          'streamingbench', '--lengths', '--run', f'base={base}', '--run', f'run={run}'],
                          capture_output=True, text=True, check=True).stdout
     assert '6f 0/1, 7f 1/1' in out
+    assert 'rank_0 1/2' in out
     assert 'as stored 50.00' in out and 'fallback 100.00' in out

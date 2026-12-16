@@ -33,6 +33,20 @@ def frames(row):
     return timing.get('final_frame_count') or row.get('num_frames') or 0
 
 
+def show_lengths(rows, directory):
+    """Broken / answers per exact image-patch count (context length) and per GPU worker."""
+    lengths = collections.defaultdict(list)
+    for r in rows:
+        lengths[(profile(r)[2] or {}).get('num_vision_tokens') or r.get('num_vision_tokens') or 0].append(broken(r.get('response')))
+    common = sorted(sorted(lengths, key=lambda n: -len(lengths[n]))[:40])
+    print('  by image patches (40 most common): ' + ', '.join(f'{n}: {sum(lengths[n])}/{len(lengths[n])}' for n in common))
+    workers = []
+    for file in sorted(directory.glob('rank_*/results_incremental.jsonl')):
+        lines = [line for line in file.read_text().splitlines() if line.strip()]
+        workers.append(f'{file.parent.name} {sum(bool(REPEATED.search(line)) for line in lines)}/{len(lines)}')
+    print('  by GPU worker: ' + ', '.join(workers))
+
+
 def headline(values, benchmark):
     scores = scores_from_items(values, benchmark)
     for key in ('Overall', 'Total', 'Real-Time + Backward'):
@@ -45,6 +59,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--benchmark', required=True, choices=['ovo', 'streamingbench'])
     p.add_argument('--run', action='append', required=True)
+    p.add_argument('--lengths', action='store_true', help='also split by context length and by GPU worker')
     a = p.parse_args()
     reference = None
     for label, directory in pairs(a.run):
@@ -59,6 +74,8 @@ def main():
         print(f'\n{label}: {len(rows)} answers, {total} broken ({100 * total / max(1, len(rows)):.1f}%)')
         print('  broken / answers by frames: ' + ', '.join(
             f'{n}f {sum(v)}/{len(v)}' for n, v in sorted(by_frames.items())))
+        if a.lengths and total:
+            show_lengths(rows, directory)
         items = per_question(rows, a.benchmark)
         bad = set(per_question([r for r in rows if broken(r.get('response'))], a.benchmark))  # same keys as `items`
         if reference is None:

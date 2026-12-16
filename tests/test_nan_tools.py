@@ -16,12 +16,12 @@ def test_broken_reply_detection():
     assert not broken('A') and not broken('') and not broken(None) and not broken('The answer is A!!!')
 
 
-def test_deterministic_mode_does_not_fill_memory_with_nan():
+def test_deterministic_mode_marks_unwritten_memory_with_nan():
     code = ("import sys; sys.path.insert(0, '.');"
             "from main_experiments.tools.determinism import configure_determinism; configure_determinism();"
             "import torch, torch.utils.deterministic as d;"
             "assert torch.are_deterministic_algorithms_enabled();"
-            "assert not d.fill_uninitialized_memory")
+            "assert d.fill_uninitialized_memory")
     subprocess.run([sys.executable, '-c', code], cwd=ROOT, check=True)
 
 
@@ -52,6 +52,28 @@ def test_trace_reports_a_repeated_failure(capsys):
     nan_trace.trace(Model(), dict(x=torch.ones(1, 1, 2)), {}, '8 frames')
     out = capsys.readouterr().out
     assert out.count('INVALID') == 4 and 'bad (Linear)' in out
+
+
+def test_split_patch_embedding_matches_the_full_layer():
+    from lib.minicpm.patch_embed_fix import CHUNK, KEEP, split_patch_embedding
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.patch_embed = torch.nn.Module()
+            self.patch_embed.proj = torch.nn.Conv3d(1, 2, (2, 2, 2), stride=(2, 2, 2))
+            self.other = torch.nn.Conv3d(1, 2, 1)
+    model = Model()
+    proj, sizes = model.patch_embed.proj, []
+    small, large = torch.randn(KEEP, 1, 2, 2, 2), torch.randn(KEEP + 337, 1, 2, 2, 2)
+    with torch.no_grad():
+        want_small, want_large = proj(small), proj(large)
+        original = proj.forward
+        proj.forward = lambda x: (sizes.append(len(x)), original(x))[1]
+        assert split_patch_embedding(model) == 1
+        assert torch.equal(proj(small), want_small) and sizes == [KEEP]
+        assert torch.allclose(proj(large), want_large, atol=1e-6)
+    assert max(sizes[1:]) <= CHUNK and sum(sizes[1:]) == len(large)
 
 
 def test_invalid_reply_is_token_zero_repeated():

@@ -1,11 +1,12 @@
 #!/bin/bash
-# Rerun every OVO-Bench / StreamingBench run that had invalid (NaN) replies. Run it once, after nan_real_run.sh has shown
-# which setting works; AFTER=<job id> makes the reruns wait for that job to succeed.
-#   CONFIRMED=1 bash main_experiments/tools/rerun_after_nan_fix.sh
+# Rerun every OVO-Bench / StreamingBench run that had invalid (NaN) replies. nan_fix_check.sh goes first and all reruns
+# wait for it (afterok), so none starts unless the fix works. Run it once.
+#   bash main_experiments/tools/rerun_after_nan_fix.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[[ "${CONFIRMED:-}" == 1 ]] || { echo "The fix is not confirmed yet (nan_real_run.sh); nothing submitted." >&2; exit 2; }
-WAIT=${AFTER:+"--dependency=afterok:$AFTER --kill-on-invalid-dep=yes"}
+CHECK=$(sbatch --parsable main_experiments/tools/nan_fix_check.sh)
+echo "fix check: $CHECK (logs/nan_fix_check-$CHECK.out)"
+WAIT="--dependency=afterok:$CHECK --kill-on-invalid-dep=yes"
 R=$PWD M=main_experiments/minicpm_v46
 EMB=$(ls -d "$R"/.hf_home/hub/models--Qwen--Qwen3-Embedding-0.6B/snapshots/* | head -1)
 BASE="ALL,NUM_PROCESSES=4,PROGRESSIVE_ARBITRATION_TMP_ROOT=/tmp/$USER,PYTHONPATH=$R/.pydeps/mobileclip,MINICPM_PSM_CLIP_MODEL=open_clip:MobileCLIP-S2:datacompdr"

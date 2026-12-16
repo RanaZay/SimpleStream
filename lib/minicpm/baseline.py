@@ -469,6 +469,10 @@ class RecentWindowQAModel:
                 _synchronize_gpu_devices()
 
         self.model.eval()
+        if self.backbone != "minicpm":
+            from lib.minicpm.patch_embed_fix import split_patch_embedding
+
+            split_patch_embedding(self.model)
         self._component_profile_targets = self._find_component_profile_targets()
 
     def _find_component_profile_targets(self) -> dict[str, Any]:

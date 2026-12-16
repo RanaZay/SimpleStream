@@ -48,3 +48,10 @@ def test_questions_are_matched_by_content_not_by_position(tmp_path):
                           '--recent6', run('a', (0, 1, 2)), '--more', 'Other=' + run('b', (2, 1, 0))],
                          check=True, capture_output=True, text=True).stdout
     assert next(x for x in out.splitlines() if x.startswith('| Other for all')).count('0 / 0') == 1
+
+
+def test_question_set_comparison_names_the_field_that_differs():
+    from main_experiments.tools.compare_question_sets import compare
+    a = [('t', 'v1', '1', 'q1', 'A'), ('t', 'v2', '1', 'q2', 'A')]
+    out = compare(a, [a[0], ('t', 'v2', '1', 'q2', 'B')])
+    assert 'identical in both: 1' in out and '1 match if "answer_gt" is ignored' in out and '0 match if "video" is ignored' in out

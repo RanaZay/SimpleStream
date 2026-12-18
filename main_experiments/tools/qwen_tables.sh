@@ -6,7 +6,11 @@
 #   bash main_experiments/tools/qwen_tables.sh 4b         # only tables whose title contains "4b"
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-P=reports/progressive_arbitration T=main_experiments/tools PY=${PY:-python3} ONLY=${1:-}
+P=reports/progressive_arbitration T=main_experiments/tools ONLY=${1:-}
+# OVO scoring imports PIL: use the run environment's python (salman: ~/miniconda3, fahad: repo .conda), not the system one
+for PY in "${PY:-}" ~/miniconda3/envs/stream35/bin/python .conda/envs/stream35/bin/python python3; do
+  [[ -n $PY ]] && command -v "$PY" >/dev/null && break
+done
 d() { ls -d "$P/$1"/*_"$2" 2>/dev/null | head -1; }
 
 table() {  # title benchmark label=job ...
@@ -30,11 +34,15 @@ table() {  # title benchmark label=job ...
   $PY $T/count_broken_replies.py --benchmark "$b" "${args[@]}" 2>&1 | grep -E "answers,|rror|no such" | sed 's/^/   /'
 }
 
-if [[ -z $ONLY ]]; then
-  echo "##### Failed OVO runs: last error lines"
+if [[ -z $ONLY || $ONLY == ovo ]]; then
+  echo "##### Failed OVO runs: last error lines and end of log (python: $PY)"
   for j in 684439 684446; do
-    echo "== $j"; grep -hE "Error|Traceback|Abort|signal|Killed|CANCELLED|out of memory" logs/*-"$j".out 2>/dev/null \
-      | grep -v "NAL units" | tail -n 4 | cut -c1-220
+    for f in logs/*"$j"*; do
+      [[ -f $f ]] || continue
+      echo "== $f"; grep -hE "Error|Traceback|Abort|signal|Killed|CANCELLED|out of memory|Exception" "$f" \
+        | grep -v "NAL units" | tail -n 4 | cut -c1-220
+      echo "-- last lines:"; tail -n 4 "$f" | cut -c1-220
+    done
   done
 fi
 table "Qwen3.5-4B ovo" ovo Recent-6=645714 PRISM=684437 StreamScout=684440 CapGate=684444 WRWS=645718 OASIS=68442203

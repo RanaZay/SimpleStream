@@ -220,13 +220,57 @@ def captions(args):
         print(table(['Task', 'n', 'Recent-6', 'tricks', '+ captions', 'gate run vs Recent-6'], rows_out))
 
 
+def logits(args):
+    """Generated answer vs the option-logit prediction PRISM already computed, on the same questions (MCQ only)."""
+    for label, directory in pairs(args.run):
+        rows = load(directory, args.benchmark)
+        items = dict(gen=[], ref=[], fin=[])
+        agree, unparsed, examples = 0, 0, []
+        for k, r in rows.items():
+            _p, meta, _t = profile(r)
+            trace = meta.get('trace') or []
+            if meta.get('format') != 'mcq' or not trace:
+                continue
+            depth = meta.get('selected_memory_depth') or 0
+            final = next((x for x in trace if x.get('depth') == depth), trace[0])
+            gate = meta.get('caption_gate') or {}
+            if depth == 0 and gate.get('used'):  # Captions kept, no memory frame: the gate's own prediction.
+                final = dict(final, prediction=(gate.get('info') or {}).get('prediction'))
+            tk = task(r, args.benchmark)
+            gen = right(r, args.benchmark)
+            items['gen'].append((tk, gen))
+            items['ref'].append((tk, right(r, args.benchmark, trace[0].get('prediction') or '')))
+            fin = right(r, args.benchmark, final.get('prediction') or '')
+            items['fin'].append((tk, fin))
+            text = str(r.get('response') or '').strip()
+            letter = text[:1].upper() if text[:1].upper() in 'ABCDE' and (len(text) == 1 or not text[1].isalpha()) else None
+            unparsed += letter is None
+            agree += letter == str(final.get('prediction') or '').upper()[:1]
+            if fin and not gen and len(examples) < args.examples:
+                examples.append((k, final.get('prediction'), r.get('answer_gt', r.get('ground_truth')), text[:160]))
+        n = len(items['gen'])
+        if not n:
+            print(f'\n{label}: no multiple-choice rows with a trace')
+            continue
+        print(f'\n## {label}: generated answer vs option logits ({n} multiple-choice questions)\n')
+        print(table(['Answer taken from', 'Accuracy'],
+                    [['generated reply (as scored)', fmt(score(items['gen'], args.benchmark))],
+                     ['option logits, Recent frames (+ tiles if on), no memory', fmt(score(items['ref'], args.benchmark))],
+                     ['option logits, final context', fmt(score(items['fin'], args.benchmark))]]))
+        print(f'\nReplies that are not a bare letter: {unparsed} ({100 * unparsed / n:.1f}%). '
+              f'Reply letter = final logit prediction: {100 * agree / n:.1f}%.')
+        for k, pred, gt, text in examples:
+            print(f'  {k}: logits {pred}, right {gt}, reply {text!r}')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('what', choices=['cost', 'captions'])
+    p.add_argument('what', choices=['cost', 'captions', 'logits'])
+    p.add_argument('--examples', type=int, default=6)
     p.add_argument('--benchmark', required=True, choices=['ovo', 'streamingbench'])
     p.add_argument('--run', action='append', required=True, help='Label=result dir; "Recent-6 <model>" first of a pair')
     args = p.parse_args()
-    (cost if args.what == 'cost' else captions)(args)
+    dict(cost=cost, captions=captions, logits=logits)[args.what](args)
 
 
 if __name__ == '__main__':

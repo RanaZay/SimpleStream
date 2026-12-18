@@ -21,3 +21,6 @@ run cost streamingbench "Recent-6 4B=645715" "PRISM 4B=684438" "Recent-6 0.8B=64
 run cost ovo "Recent-6 4B=645714" "PRISM 4B=684437" "Recent-6 0.8B=645722" "PRISM 0.8B=684439"
 run captions streamingbench "Recent-6 4B=645715" "CapGate 4B=684445" "Recent-6 0.8B=645723" "CapGate 0.8B=684447"
 run captions ovo "Recent-6 4B=645714" "CapGate 4B=684444" "Recent-6 0.8B=645722" "CapGate 0.8B=684446"
+run logits streamingbench "PRISM 4B=684438" "CapGate 4B=684445" "PRISM 0.8B=679749" "CapGate 0.8B=684447" \
+    "PRISM MiniCPM=68442101"
+run logits ovo "PRISM 4B=684437" "CapGate 4B=684444" "PRISM 0.8B=684439" "CapGate 0.8B=684446"

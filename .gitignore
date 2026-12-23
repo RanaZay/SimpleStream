@@ -26,3 +26,4 @@ offload/
 *.avi
 node_queue/
 .pydeps/
+third_party/

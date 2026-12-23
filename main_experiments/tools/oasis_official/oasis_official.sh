@@ -33,8 +33,11 @@ setup)
   git -C "$REPO" fetch -q origin && git -C "$REPO" checkout -q $COMMIT
   echo "OASIS at $(git -C "$REPO" rev-parse --short HEAD); local edits: $(git -C "$REPO" status --porcelain | grep -v '^?? \(datasets\|models\)' | wc -l)"
   # Their pins on top of our ROCm PyTorch (their CUDA 12.1 build cannot run on these GPUs).
+  echo "environment: $VENV (from $BASEPY, keeps its ROCm PyTorch)"
   [[ -x $VENV/bin/python ]] || "$BASEPY" -m venv --system-site-packages "$VENV"
-  "$VENV/bin/pip" install -q "transformers==4.57.6" "accelerate==1.10.1" "qwen-vl-utils[decord]" opencv-python pydantic sentence-transformers
+  "$VENV/bin/python" -c "import torch; assert torch.version.hip, 'base PyTorch is not a ROCm build'; print('base torch', torch.__version__, 'hip', torch.version.hip)"
+  "$VENV/bin/pip" install --progress-bar off "transformers==4.57.6" "accelerate==1.10.1" "qwen-vl-utils[decord]" opencv-python pydantic sentence-transformers 2>&1 | grep -E "^(Collecting|Successfully|ERROR)" || true
+  "$VENV/bin/python" -c "import torch; assert torch.version.hip, 'pip replaced the ROCm PyTorch'"
   mkdir -p "$DS/OVO-Bench" "$DS/StreamingBench" "$REPO/models"
   ln -sfn "$OVO_VIDEOS" "$DS/OVO-Bench/chunked_videos"
   ln -sfn "$SB_VIDEOS" "$DS/StreamingBench/Real-Time_Visual_Understanding"

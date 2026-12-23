@@ -2,7 +2,7 @@
 # Queue the competitor runs on one backbone: each method on OVO-Bench, StreamingBench and StreamBench (judged).
 #   bash main_experiments/tools/queue_competitors.sh Qwen/Qwen3.5-0.8B                 # recent6 streamscout wrws oasis
 #   bash main_experiments/tools/queue_competitors.sh Qwen/Qwen3-VL-8B-Instruct uniform # the papers' uniform baseline
-# Methods: recent6 (newest 6 frames), streamscout (zero-shot cascade), wrws, oasis (paper setting), uniform (0.5 fps over
+# Methods: recent6 (newest 6 frames), prism (PRISM frames only, lambda 0), streamscout (zero-shot cascade), wrws, oasis (paper setting), uniform (0.5 fps over
 # the whole stream, at most 64 frames). StreamScout, WRWS and uniform search the whole stream. StreamBench uses
 # one-sentence answers for every method and runs on 4 GPUs in shards. Every job is appended to reports/competitor_jobs.tsv.
 # BENCHES limits the benchmarks (e.g. BENCHES="ovo streamingbench" on an account without the StreamBench judge model);
@@ -27,6 +27,7 @@ for method in $METHODS; do
     recent6) vars="PRISM_BASELINE=1" ;;
     streamscout|wrws|uniform) vars="PRISM_VOI_METHOD=$method,$WHOLE" ;;
     oasis) vars="PRISM_OASIS=paper" ;;
+    prism) vars="PRISM_VOI_LAM=0" ;;  # PRISM-VoI, frames only (30 s reach, MobileCLIP), the final method
     *) echo "unknown method $method" >&2; exit 2 ;;
   esac
   for bench in ovo streamingbench; do

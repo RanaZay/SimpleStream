@@ -36,7 +36,9 @@ echo "STREAMCHAT_SOURCE=$STREAMCHAT_SOURCE"
 # 1) Inference. The launcher execs the runner in a child shell, so control returns here afterwards.
 # A nonzero exit after the results file is written means some questions failed; the judge counts those wrong.
 bash main_experiments/minicpm_v46/streambench_v03/submit_prism_voi_amd.sh || echo "Inference exited nonzero; judging saved answers anyway"
-RESULTS="reports/progressive_arbitration/streambench_v03/prism_voi_${SLURM_JOB_ID}/streambench_v0_3_smoke_results.json"
+# A resumed run (RESUME_DIR) writes into the original run dir, not one named after this job.
+RUN_DIR="${RESUME_DIR:-reports/progressive_arbitration/streambench_v03/prism_voi_${SLURM_JOB_ID}}"
+RESULTS="$RUN_DIR/streambench_v0_3_smoke_results.json"
 if [[ ! -f "$RESULTS" ]]; then
     echo "Inference finished without $RESULTS" >&2
     exit 1
@@ -45,7 +47,7 @@ fi
 # 2) Judge. Offline evaluation only; it never enters the latency tables.
 export TMPDIR="/tmp/$USER/streambench_judge_${SLURM_JOB_ID}"
 mkdir -p "$TMPDIR"
-OUT="reports/streambench_judging/prism_voi_${SLURM_JOB_ID}"
+OUT="reports/streambench_judging/$(basename "$RUN_DIR")"
 bash main_experiments/minicpm_v46/streambench_v03/submit_author_judge_amd.sh \
     --results "$RESULTS" --method prism --source "$STREAMCHAT_SOURCE" \
     --judge-model "$JUDGE_MODEL" --output-dir "$OUT" --allow-inference-errors

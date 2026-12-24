@@ -95,6 +95,8 @@ submit)
 run)  # inside a GPU job
   b=${2:?ovo, streamingbench or streambench}; m=$(meta $b); D=$OUT/$b$TAG; mkdir -p "$D"
   export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false PYTHONNOUSERSITE=1 HF_HOME=$R/.hf_home
+  # transformers 5 reads weights with several threads; all our launchers turn that off on this cluster.
+  export HF_ENABLE_PARALLEL_LOADING=false HF_PARALLEL_LOADING_WORKERS=1 HF_DEACTIVATE_ASYNC_LOAD=1
   echo "RESULT_DIR=$D"; echo "model $MODEL, $("$VENV/bin/python" -c 'import transformers; print("transformers", transformers.__version__)')"
   "$VENV/bin/python" - "$REPO/$m" "$D" "$SHARDS" "${LIMIT:-0}" <<'EOF'
 import json, sys

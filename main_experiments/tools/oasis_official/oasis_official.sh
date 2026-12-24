@@ -18,6 +18,7 @@ OUT=$R/reports/oasis_official
 SHARDS=${SHARDS:-4}
 OVO_VIDEOS=${OVO_VIDEOS:-$R/data/ovo_bench/chunked_videos}
 SB_VIDEOS=${SB_VIDEOS:-$R/data/streamingbench/videos}
+SB_QUESTIONS=${SB_QUESTIONS:-$R/data/streamingbench/questions_real.json}
 for BASEPY in "${BASEPY:-}" ~/miniconda3/envs/stream35/bin/python $R/.conda/envs/stream35/bin/python; do
   [[ -n $BASEPY && -x $BASEPY ]] && break
 done
@@ -26,7 +27,22 @@ meta() { case $1 in ovo) echo metadata/eval_ovo_bench.json ;;
                     *) echo "benchmark: ovo or streamingbench" >&2; exit 2 ;; esac; }
 snapshot() { ls -d $R/.hf_home/hub/models--Qwen--$1/snapshots/* 2>/dev/null | head -1; }
 
-case ${1:?setup, submit or score} in
+videos() {
+  "$VENV/bin/python" "$R/main_experiments/tools/oasis_official/link_streamingbench.py" "$REPO/$(meta streamingbench)" \
+    "$SB_QUESTIONS" "$SB_VIDEOS" "$DS"
+  # Their eval.py silently skips missing videos, which would score fewer questions: every video must exist.
+  for b in ovo streamingbench; do
+    "$VENV/bin/python" - "$REPO/$(meta $b)" "$DS" "$b" <<'EOF'
+import json, os, sys
+items = json.load(open(sys.argv[1]))
+missing = [i['info']['video_path'] for i in items if not os.path.exists(os.path.join(sys.argv[2], i['info']['video_path']))]
+n = sum(len(i['breakpoint']) for i in items)
+print(f"{sys.argv[3]}: {len(items)} videos, {n} questions, {len(missing)} videos missing" + (f"; first: {missing[:3]}" if missing else ''))
+EOF
+  done
+}
+
+case ${1:?setup, videos, submit or score} in
 setup)
   mkdir -p third_party
   [[ -d $REPO/.git ]] || git clone -q https://github.com/Solus-sano/OASIS "$REPO"
@@ -40,22 +56,14 @@ setup)
   "$VENV/bin/python" -c "import torch; assert torch.version.hip, 'pip replaced the ROCm PyTorch'"
   mkdir -p "$DS/OVO-Bench" "$DS/StreamingBench" "$REPO/models"
   ln -sfn "$OVO_VIDEOS" "$DS/OVO-Bench/chunked_videos"
-  ln -sfn "$SB_VIDEOS" "$DS/StreamingBench/Real-Time_Visual_Understanding"
   for m in Qwen3-VL-8B-Instruct Qwen3-Embedding-0.6B; do
     s=$(snapshot $m); [[ -n $s ]] || { echo "missing model $m under .hf_home/hub" >&2; exit 1; }
     ln -sfn "$s" "$REPO/models/$m"
   done
   "$VENV/bin/python" -c "import torch, transformers, sentence_transformers, qwen_vl_utils; print('torch', torch.__version__, 'hip', torch.version.hip, '| transformers', transformers.__version__)"
-  # Their eval.py silently skips missing videos, which would score fewer questions: every video must exist.
-  for b in ovo streamingbench; do
-    "$VENV/bin/python" - "$REPO/$(meta $b)" "$DS" "$b" <<'EOF'
-import json, os, sys
-items = json.load(open(sys.argv[1]))
-missing = [i['info']['video_path'] for i in items if not os.path.exists(os.path.join(sys.argv[2], i['info']['video_path']))]
-n = sum(len(i['breakpoint']) for i in items)
-print(f"{sys.argv[3]}: {len(items)} videos, {n} questions, {len(missing)} videos missing" + (f"; first: {missing[:3]}" if missing else ''))
-EOF
-  done ;;
+  videos ;;
+videos)  # only the video links and the check, without the installs
+  videos ;;
 submit)
   b=${2:?ovo or streamingbench}; m=$(meta $b); mkdir -p "$OUT/$b" logs
   "$VENV/bin/python" - "$REPO/$m" "$OUT/$b" "$SHARDS" <<'EOF'
@@ -96,5 +104,5 @@ for name, (n, c) in sorted(tasks.items()):
     print(f'  {name}: {c}/{n} = {100 * c / n:.2f}')
 EOF
   ;;
-*) echo "setup, submit or score" >&2; exit 2 ;;
+*) echo "setup, videos, submit or score" >&2; exit 2 ;;
 esac

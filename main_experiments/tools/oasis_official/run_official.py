@@ -87,24 +87,29 @@ class OtherProcessor:
 
 def use_backbone(backbone):
     """Point the two names their files import from transformers at another model."""
+    import sentence_transformers  # noqa: F401  (loaded before the swap, so their embedder keeps the real names)
     import transformers
+    auto, load = transformers.AutoProcessor, transformers.AutoModelForImageTextToText
 
     class Model:
         @staticmethod
         def from_pretrained(path, **kwargs):
-            model = transformers.AutoModelForImageTextToText.from_pretrained(path, **kwargs)
+            model = load.from_pretrained(path, **kwargs)
             print(f'[backbone change] {type(model).__name__} from {path}', flush=True)
             return model
-
-    auto = transformers.AutoProcessor
 
     class Processor:
         @staticmethod
         def from_pretrained(path, **kwargs):
             return OtherProcessor(auto.from_pretrained(path, **kwargs), backbone)
 
-    transformers.Qwen3VLForConditionalGeneration = Model
-    transformers.AutoProcessor = Processor
+    # transformers 5.16 puts a new `transformers` module in sys.modules while it loads some of its parts. Names set on the
+    # module we imported above would be lost, so set them on the current one and check what an import now returns.
+    current = sys.modules['transformers']
+    current.Qwen3VLForConditionalGeneration, current.AutoProcessor = Model, Processor
+    from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+    if Qwen3VLForConditionalGeneration is not Model or AutoProcessor is not Processor:
+        raise SystemExit('the model swap did not take effect in this transformers version')
 
 
 def main():

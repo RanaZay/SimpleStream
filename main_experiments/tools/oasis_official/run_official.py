@@ -8,6 +8,12 @@ do here is changed, from outside their files, and each change is printed when it
   2. Our ROCm fix for the image patch layer (lib/minicpm/patch_embed_fix.py): above 2^24 patches x channels the
      Conv3d kernel fails to launch and returns garbage; the fix splits the batch and matches a CPU reference exactly.
      Smaller inputs take the original path.
+Other backbones (--backbone qwen3.5 or minicpm; the authors only released Qwen3-VL): their files still run unedited, but the
+two names they import from transformers are pointed at the other model, printed as "[backbone change]":
+  - the model is loaded with AutoModelForImageTextToText;
+  - Qwen3.5 gets enable_thinking=False in the chat template (it thinks by default and would not reach an answer);
+  - MiniCPM gets the frames of each of their videos as images in order, as in all our MiniCPM runs, because its
+    processor does not take their Qwen video inputs.
 Everything after `--` is passed to their eval.py, e.g.
   python run_official.py --oasis third_party/OASIS -- --metadata metadata/eval_ovo_bench.json --output_dir out
 """
@@ -29,8 +35,13 @@ def patch_model_loading():
     original = mu.PreTrainedModel.from_pretrained.__func__
 
     def from_pretrained(cls, *args, **kwargs):
-        if kwargs.get('attn_implementation') == 'flash_attention_2' and not has_flash:
+        # AutoModel (their embedder goes through it) moves the setting from the arguments into the config.
+        config = kwargs.get('config')
+        in_config = getattr(config, '_attn_implementation', None) == 'flash_attention_2'
+        if (kwargs.get('attn_implementation') == 'flash_attention_2' or in_config) and not has_flash:
             kwargs['attn_implementation'] = 'sdpa'
+            if in_config:
+                config._attn_implementation = 'sdpa'
             print(f'[AMD change 1] {cls.__name__}: flash_attention_2 -> sdpa (flash_attn is not available)', flush=True)
         model = original(cls, *args, **kwargs)
         patched = split_patch_embedding(model)
@@ -41,12 +52,68 @@ def patch_model_loading():
     mu.PreTrainedModel.from_pretrained = classmethod(from_pretrained)
 
 
+class OtherProcessor:
+    """The calls their code makes on Qwen3-VL's processor, answered by another model's processor."""
+
+    def __init__(self, processor, backbone):
+        self.processor, self.backbone = processor, backbone
+
+    def __getattr__(self, name):
+        return getattr(self.processor, name)
+
+    def apply_chat_template(self, messages, **kwargs):
+        return self.processor.apply_chat_template(messages, enable_thinking=False, **kwargs)
+
+    def __call__(self, text, images=None, videos=None, video_metadata=None, do_resize=False, **kwargs):
+        if self.backbone != 'minicpm':
+            if videos is None:  # their text-only calls (summary merging, QA summary)
+                return self.processor(text=text, **kwargs)
+            return self.processor(text=text, videos=videos, video_metadata=video_metadata, do_resize=do_resize, **kwargs)
+        from PIL import Image
+        prompt = text if isinstance(text, str) else text[0]
+        videos = [] if videos is None else videos if isinstance(videos, list) else [videos]
+        parts = prompt.split('<|video_pad|>')
+        if len(parts) != len(videos) + 1:
+            raise ValueError(f'{len(parts) - 1} video places in the prompt for {len(videos)} videos')
+        frames = [Image.fromarray(f.round().clamp(0, 255).byte().permute(1, 2, 0).cpu().numpy())
+                  for video in videos for f in video]
+        prompt = parts[0] + ''.join('\n'.join(['<|image_pad|>'] * len(v)) + p for v, p in zip(videos, parts[1:]))
+        if frames:
+            kwargs.update(images=frames, downsample_mode='16x', max_slice_nums=1, use_image_id=False)
+        inputs = self.processor(text=[prompt], **kwargs)
+        inputs['downsample_mode'] = '16x'  # generate() needs it too
+        return inputs
+
+
+def use_backbone(backbone):
+    """Point the two names their files import from transformers at another model."""
+    import transformers
+
+    class Model:
+        @staticmethod
+        def from_pretrained(path, **kwargs):
+            model = transformers.AutoModelForImageTextToText.from_pretrained(path, **kwargs)
+            print(f'[backbone change] {type(model).__name__} from {path}', flush=True)
+            return model
+
+    auto = transformers.AutoProcessor
+
+    class Processor:
+        @staticmethod
+        def from_pretrained(path, **kwargs):
+            return OtherProcessor(auto.from_pretrained(path, **kwargs), backbone)
+
+    transformers.Qwen3VLForConditionalGeneration = Model
+    transformers.AutoProcessor = Processor
+
+
 def main():
     if '--' not in sys.argv:
         raise SystemExit('usage: run_official.py --oasis <repo> -- <eval.py arguments>')
     cut = sys.argv.index('--')
     p = argparse.ArgumentParser()
     p.add_argument('--oasis', required=True, help='checkout of github.com/Solus-sano/OASIS')
+    p.add_argument('--backbone', default='qwen3-vl', choices=['qwen3-vl', 'qwen3.5', 'minicpm'])
     args = p.parse_args(sys.argv[1:cut])
     repo = Path(args.oasis).resolve()
     script = repo / 'src/scripts/eval.py'
@@ -55,6 +122,8 @@ def main():
     os.chdir(repo)  # their imports are `from src.oasis ...` and their paths are relative to the repo
     sys.path.insert(0, str(repo))
     patch_model_loading()
+    if args.backbone != 'qwen3-vl':
+        use_backbone(args.backbone)
     import torch
     import transformers
     print(f'OASIS {repo}, torch {torch.__version__}, transformers {transformers.__version__}, '

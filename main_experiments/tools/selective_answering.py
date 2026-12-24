@@ -83,11 +83,13 @@ def interval(videos, statistic, resamples=1000, seed=0):
 def load(path, benchmark):
     out = {}
     for r in records(Path(path), dedupe=True):
-        meta = profile(r)[1]
+        _p, meta, timing = profile(r)
         video = next((str(r[f]) for f in ('video', 'video_path', 'video_name') if r.get(f)), key(r, benchmark))
         out[key(r, benchmark)] = dict(ok=bool(strict(r, benchmark)[0]), task=task(r, benchmark), video=video,
                                       error=bool(r.get('error')), se=meta.get('se_final'), se0=meta.get('se_reference'),
-                                      wrws=meta.get('retrieval_entropy'))
+                                      wrws=meta.get('retrieval_entropy'),
+                                      ms=(timing or {}).get('PRISM_end_to_end_latency_ms'),
+                                      upkeep=(timing or {}).get('memory_maintenance_total_ms'))
     return out
 
 

@@ -121,6 +121,9 @@ EOF
   if [[ $b != streambench ]]; then bash $SELF score $b
   elif [[ -z ${LIMIT:-} ]]; then
     "$VENV/bin/python" main_experiments/tools/oasis_official/streambench.py export "$REPO/$m" "$D" "$D/judge_input"
+    if [[ -z $(snapshot meta-llama/Meta-Llama-3-8B-Instruct) ]]; then
+      echo "no judge model on this account: judge $D/judge_input on the other one"; exit 0
+    fi
     REPO_ROOT=$R HIP_VISIBLE_DEVICES=0 CUDA_VISIBLE_DEVICES=0 JUDGE_OUT=reports/streambench_judging/oasis_official$TAG \
       bash main_experiments/minicpm_v46/streambench_v03/judge_partial_amd.sh "$D/judge_input" prism
   fi ;;

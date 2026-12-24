@@ -6,6 +6,7 @@
 # the whole stream, at most 64 frames). StreamScout, WRWS and uniform search the whole stream. StreamBench uses
 # one-sentence answers for every method and runs on 4 GPUs in shards. Every job is appended to reports/competitor_jobs.tsv.
 # BENCHES limits the benchmarks (e.g. BENCHES="ovo streamingbench" on an account without the StreamBench judge model);
+# JUDGE=0 only writes the StreamBench answers (account without the judge model); judge them elsewhere with judge_partial_amd.sh.
 # QOS picks the Slurm QOS (default gtqos).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -42,6 +43,15 @@ for method in $METHODS; do
     log "$method" "$bench" "$id"
   done
   [[ " $BENCHES " == *" streambench "* ]] || continue
+  if [[ ${JUDGE:-1} == 0 ]]; then
+    [[ $method != oasis ]] || { echo "JUDGE=0 does not cover oasis" >&2; exit 2; }
+    launcher=$M/streambench_v03/submit_prism_voi_amd.sh
+    [[ $method != recent6 ]] || launcher=$M/streambench_v03/submit_progressive_arbitration_exact_recent_amd.sh
+    id=$(sbatch --parsable $GPU4 --time=12:00:00 --job-name="c_${TAG}_${method}_streambench" \
+         --export="$BASE,$vars,$SB" $launcher)
+    log "$method" streambench "$id (not judged)"
+    continue
+  fi
   case $method in
     recent6)
       id=$(sbatch --parsable $GPU4 --time=08:00:00 --job-name="c_${TAG}_${method}_streambench" \

@@ -8,6 +8,8 @@
 # Other backbones (the authors released Qwen3-VL-8B only): set MODEL, e.g. MODEL=Qwen/Qwen3.5-4B, with every step. The
 # OASIS files stay unedited; run_official.py --backbone swaps the model (see there). Benchmark `streambench` is judged by
 # our StreamBench judge, because their code does not score open-ended answers. `run` is `submit` inside a held node.
+# PARTS=2 submits two jobs that share the videos (8 parts, 4 GPUs each); not for streambench, which is judged at the end.
+# A shard that crashes is started again (up to 3 times, the last on the next GPU) and continues after its last video.
 # LIMIT=1 runs only the first video of each shard into a separate *_smoke folder.
 # The question file is split into SHARDS parts by video (their streams stay whole), one GPU each; nothing in the
 # questions or answers changes. Their eval.py resumes by video index from its own output file.
@@ -25,7 +27,8 @@ case $MODEL in
 esac
 DS=$REPO/datasets
 OUT=$R/reports/oasis_official
-SHARDS=${SHARDS:-4}
+GPUS=4 PARTS=${PARTS:-1} PART=${PART:-0}
+SHARDS=$((GPUS * PARTS))
 [[ -z ${LIMIT:-} ]] || TAG+=_smoke
 SELF=main_experiments/tools/oasis_official/oasis_official.sh
 STREAMBENCH_VIDEOS=${STREAMBENCH_VIDEOS:-$R/data/streambench_v0_3}
@@ -89,29 +92,46 @@ videos)  # only the video links and the check, without the installs
   videos ;;
 submit)
   b=${2:?ovo, streamingbench or streambench}; meta $b > /dev/null; mkdir -p logs
-  sbatch --parsable --job-name=oasis_official_$b$TAG --partition=faculty --qos=${QOS:-gtqos} --nodes=1 --gres=gpu:$SHARDS \
-    --cpus-per-task=32 --mem=360G --time=${TIME:-24:00:00} --output=logs/%x-%j.out --export=ALL,MODEL="$MODEL" \
-    --wrap "cd $R && bash $SELF run $b" ;;
+  [[ $b != streambench || $PARTS == 1 ]] || { echo "streambench: PARTS=1 only" >&2; exit 2; }
+  for part in $(seq 0 $((PARTS - 1))); do sbatch --parsable --job-name=oasis_official_$b$TAG --partition=faculty --qos=${QOS:-gtqos} --nodes=1 --gres=gpu:$GPUS \
+    --cpus-per-task=32 --mem=360G --time=${TIME:-24:00:00} --output=logs/%x-%j.out --export=ALL,MODEL="$MODEL",PARTS=$PARTS,PART=$part \
+    --wrap "cd $R && bash $SELF run $b"; done ;;
 run)  # inside a GPU job
   b=${2:?ovo, streamingbench or streambench}; m=$(meta $b); D=$OUT/$b$TAG; mkdir -p "$D"
   export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false PYTHONNOUSERSITE=1 HF_HOME=$R/.hf_home
   # transformers 5 reads weights with several threads; all our launchers turn that off on this cluster.
   export HF_ENABLE_PARALLEL_LOADING=false HF_PARALLEL_LOADING_WORKERS=1 HF_DEACTIVATE_ASYNC_LOAD=1
   echo "RESULT_DIR=$D"; echo "model $MODEL, $("$VENV/bin/python" -c 'import transformers; print("transformers", transformers.__version__)')"
-  "$VENV/bin/python" - "$REPO/$m" "$D" "$SHARDS" "${LIMIT:-0}" <<'EOF'
+  "$VENV/bin/python" - "$REPO/$m" "$D" "$SHARDS" "${LIMIT:-0}" "$PART" "$GPUS" <<'EOF'
 import json, sys
 items, out, k, limit = json.load(open(sys.argv[1])), sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-for s in range(k):  # contiguous blocks of videos
+part_no, gpus = int(sys.argv[5]), int(sys.argv[6])
+for s in range(part_no * gpus, (part_no + 1) * gpus):  # contiguous blocks of videos
     part = [it for i, it in enumerate(items) if i * k // len(items) == s]
     part = part[:limit] if limit else part
     json.dump(part, open(f'{out}/shard{s}.json', 'w'))
     print(f'shard {s}: {len(part)} videos, {sum(len(i["breakpoint"]) for i in part)} questions')
 EOF
+  export PYTHONFAULTHANDLER=1  # a segmentation fault leaves its stack in the shard log
+  run_shard() {  # shard gpu
+    local s=$1 g=$2 try code
+    : > "$D/shard$s.log"
+    sleep $((g * ${STAGGER:-20}))  # one model load after the other
+    for try in 1 2 3; do
+      (( try < 3 )) || g=$(((g + 1) % GPUS))
+      code=0
+      HIP_VISIBLE_DEVICES=$g CUDA_VISIBLE_DEVICES=$g "$VENV/bin/python" main_experiments/tools/oasis_official/run_official.py \
+        --oasis "$REPO" --backbone $BACKBONE -- --metadata "$D/shard$s.json" --dataset_root "$DS" --output_dir "$D/shard$s" \
+        --mllm_path "$REPO/models/$(basename "$MODEL")" >> "$D/shard$s.log" 2>&1 || code=$?
+      (( code )) || return 0
+      echo "shard $s, try $try on GPU $g of $(hostname): exit code $code"
+      sleep ${STAGGER:-20}
+    done
+    return 1
+  }
   pids=()
-  for s in $(seq 0 $((SHARDS - 1))); do
-    HIP_VISIBLE_DEVICES=$s CUDA_VISIBLE_DEVICES=$s "$VENV/bin/python" main_experiments/tools/oasis_official/run_official.py \
-      --oasis "$REPO" --backbone $BACKBONE -- --metadata "$D/shard$s.json" --dataset_root "$DS" --output_dir "$D/shard$s" \
-      --mllm_path "$REPO/models/$(basename "$MODEL")" > "$D/shard$s.log" 2>&1 &
+  for g in $(seq 0 $((GPUS - 1))); do
+    run_shard $((PART * GPUS + g)) $g &
     pids+=($!)
   done
   failed=0; for p in "${pids[@]}"; do wait $p || failed=1; done

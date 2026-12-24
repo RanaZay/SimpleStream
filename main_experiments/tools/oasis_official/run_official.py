@@ -4,7 +4,9 @@
 Their code, config, prompts, question files and scorer are used as released. Only what their NVIDIA-only setup cannot
 do here is changed, from outside their files, and each change is printed when it happens:
   1. FlashAttention-2 is NVIDIA-only (their wheel is built for CUDA 12): models that ask for it get PyTorch's standard
-     attention ("sdpa") instead. Same computation, tiny numerical differences.
+     attention ("sdpa") instead, also where a flash_attn package is installed: the ROCm port on salman.khan crashes on
+     the first call ("varlen_fwd() takes from 20 to 21 positional arguments but 22 were given"). Same computation,
+     tiny numerical differences.
   2. Our ROCm fix for the image patch layer (lib/minicpm/patch_embed_fix.py): above 2^24 patches x channels the
      Conv3d kernel fails to launch and returns garbage; the fix splits the batch and matches a CPU reference exactly.
      Smaller inputs take the original path.
@@ -18,10 +20,11 @@ Everything after `--` is passed to their eval.py, e.g.
   python run_official.py --oasis third_party/OASIS -- --metadata metadata/eval_ovo_bench.json --output_dir out
 """
 import argparse
-import importlib.util
+import logging
 import os
 import runpy
 import sys
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -31,18 +34,17 @@ def patch_model_loading():
     import transformers.modeling_utils as mu
     sys.path.insert(0, str(ROOT))
     from lib.minicpm.patch_embed_fix import split_patch_embedding
-    has_flash = importlib.util.find_spec('flash_attn') is not None
     original = mu.PreTrainedModel.from_pretrained.__func__
 
     def from_pretrained(cls, *args, **kwargs):
         # AutoModel (their embedder goes through it) moves the setting from the arguments into the config.
         config = kwargs.get('config')
         in_config = getattr(config, '_attn_implementation', None) == 'flash_attention_2'
-        if (kwargs.get('attn_implementation') == 'flash_attention_2' or in_config) and not has_flash:
+        if kwargs.get('attn_implementation') == 'flash_attention_2' or in_config:
             kwargs['attn_implementation'] = 'sdpa'
             if in_config:
                 config._attn_implementation = 'sdpa'
-            print(f'[AMD change 1] {cls.__name__}: flash_attention_2 -> sdpa (flash_attn is not available)', flush=True)
+            print(f'[AMD change 1] {cls.__name__}: flash_attention_2 -> sdpa', flush=True)
         model = original(cls, *args, **kwargs)
         patched = split_patch_embedding(model)
         if patched:
@@ -134,7 +136,18 @@ def main():
     print(f'OASIS {repo}, torch {torch.__version__}, transformers {transformers.__version__}, '
           f'GPUs visible {torch.cuda.device_count()}', flush=True)
     sys.argv = [str(script)] + sys.argv[cut + 1:]
-    runpy.run_path(str(script), run_name='__main__')
+    code = 0
+    try:
+        runpy.run_path(str(script), run_name='__main__')
+    except Exception:
+        traceback.print_exc()
+        code = 1
+    # Leave at once: after a crash the process stayed alive for hours in its shutdown and kept the node (743700, 743747).
+    # Their results are already on disk, one write per video.
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 if __name__ == '__main__':

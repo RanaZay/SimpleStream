@@ -15,6 +15,7 @@
 # questions or answers changes. Their eval.py resumes by video index from its own output file.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
+export PYTHONNOUSERSITE=1  # in setup too: pip must not count packages in ~/.local, which the GPU jobs do not see
 R=$PWD
 COMMIT=dbd342c
 REPO=$R/third_party/OASIS
@@ -86,7 +87,7 @@ setup)
     s=$(snapshot "$m"); [[ -n $s ]] || { echo "missing model $m under .hf_home/hub" >&2; exit 1; }
     ln -sfn "$s" "$REPO/models/$(basename "$m")"
   done
-  "$VENV/bin/python" -c "import torch, transformers, sentence_transformers, qwen_vl_utils; print('torch', torch.__version__, 'hip', torch.version.hip, '| transformers', transformers.__version__)"
+  "$VENV/bin/python" -c "import torch, transformers, sentence_transformers, qwen_vl_utils, scipy, cv2, decord, pydantic; from transformers import AutoProcessor, GenerationMixin, Qwen3VLForConditionalGeneration; print('torch', torch.__version__, 'hip', torch.version.hip, '| transformers', transformers.__version__)"
   videos ;;
 videos)  # only the video links and the check, without the installs
   videos ;;
@@ -98,7 +99,7 @@ submit)
     --wrap "cd $R && bash $SELF run $b"; done ;;
 run)  # inside a GPU job
   b=${2:?ovo, streamingbench or streambench}; m=$(meta $b); D=$OUT/$b$TAG; mkdir -p "$D"
-  export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false PYTHONNOUSERSITE=1 HF_HOME=$R/.hf_home
+  export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false HF_HOME=$R/.hf_home
   # transformers 5 reads weights with several threads; all our launchers turn that off on this cluster.
   export HF_ENABLE_PARALLEL_LOADING=false HF_PARALLEL_LOADING_WORKERS=1 HF_DEACTIVATE_ASYNC_LOAD=1
   echo "RESULT_DIR=$D"; echo "model $MODEL, $("$VENV/bin/python" -c 'import transformers; print("transformers", transformers.__version__)')"

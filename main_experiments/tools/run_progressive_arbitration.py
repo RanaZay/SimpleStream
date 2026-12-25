@@ -96,7 +96,13 @@ def run_shards(command, env, output, shards):
     visible = [d for d in env.get('CUDA_VISIBLE_DEVICES','').split(',') if d] or [str(i) for i in range(shards)]
     if len(visible) < shards:
         raise ValueError(f'STREAMBENCH_SHARDS={shards} needs {shards} visible GPUs, got {visible}')
-    base = command[:command.index('--output-dir')]
+    # Drop only '--output-dir <dir>': cutting the command there also lost '--qa-model', so every sharded run with
+    # QA_MODEL silently used the default MiniCPM-V-4.6 (all StreamBench runs before this fix).
+    at = command.index('--output-dir')
+    base = command[:at] + command[at+2:]
+    model = env.get('QA_MODEL')
+    if model and base[base.index('--qa-model')+1:][:1] != [model]:
+        raise ValueError(f'QA_MODEL={model} did not reach the shard command: {base}')
     workers = []
     for i in range(shards):
         shard_env = dict(env, CUDA_VISIBLE_DEVICES=visible[i], HIP_VISIBLE_DEVICES=visible[i])

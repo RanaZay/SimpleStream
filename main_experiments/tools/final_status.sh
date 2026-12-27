@@ -49,7 +49,7 @@ echo "done, newest last:"; tail -qn 12 reports/worker/*.done 2>/dev/null | cut -
 echo; echo "##### 3. Official OASIS code"
 for t in qwen3_5-4b qwen3_5-0_8b minicpm; do echo "short test $t: $(smoke $t)"; done
 for dir in $O/*/; do
-  n=$(basename "$dir"); [[ $n != *_smoke && $n != '*' ]] || continue
+  n=$(basename "$dir"); [[ $n != *_smoke && $n != *_timing && $n != crash_* && $n != '*' ]] || continue
   b=${n%%_*}; t=${n#"$b"}; t=${t#_}; m=$(model "$t")
   state=ended; if grep -q "|oasis_official_$n|" <<< "$QUEUE"; then state="waiting or running"; fi
   echo "== $n ($state)"

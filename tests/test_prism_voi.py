@@ -241,6 +241,43 @@ class Controller(unittest.TestCase):
         self.assertEqual(len(frames), 51)  # 102 s at one frame every 2 s.
         self.assertTrue(all(b - a >= 2.0 for a, b in zip(meta['selected_times'], meta['selected_times'][1:])))
 
+    def test_extra_answers_move_the_answer_rule_into_the_tags_and_keep_the_token_limit(self):
+        prompt = 'Q?\nIs there enough information in the provided video to answer the question? Answer Yes or No only.'
+        text = pv.think_prompt(prompt)
+        self.assertTrue(text.startswith('Q?\nIs there enough information in the provided video to answer the question?'))
+        self.assertTrue(text.endswith('Inside the tags: Answer Yes or No only.'))
+        self.assertEqual(pv.think_prompt(MCQ).count('Only give'), 1)
+        self.assertIn('D. pen', pv.think_prompt(MCQ))
+        self.assertEqual(pv.tagged_answer('A cup. <answer> B </answer>'), 'B')
+        self.assertEqual(pv.tagged_answer('so <answer>C'), 'C')
+        self.assertEqual(pv.tagged_answer('It is B.'), 'It is B.')
+        seen = []
+
+        class Thinker(QA):
+            max_new_tokens = 256
+
+            def generate_from_frames(self, frames, prompt):
+                seen.append((len(frames), self.max_new_tokens))
+                if len(frames) == 16 and self.max_new_tokens == 256:
+                    raise FloatingPointError('bad')
+                return 'x <answer>A</answer>'
+        qa = Thinker({})
+        with patch.object(pv, 'option_distribution', lambda *a: (dist(0.7), 'A')):
+            out = pv.extra_answers(qa, MCQ, [1] * 7, [1] * 16)
+        self.assertEqual(seen, [(7, pv.THINK_TOKENS), (16, 256), (16, pv.THINK_TOKENS)])
+        self.assertEqual((out['think']['answer'], out['wide_think']['answer']), ('A', 'A'))
+        self.assertIn('bad', out['wide']['error'])
+        self.assertEqual(qa.max_new_tokens, 256)
+
+    def test_wide_context_spreads_over_the_whole_past(self):
+        many = [dict(frame=frame(i), end=float(i)) for i in range(100)]
+        with patch.object(pv, 'memory_candidates', lambda chunks, recent, cfg: list(many)):
+            wide = pv.wide_context([], RECENT, 10)
+        self.assertEqual(len(wide), 16)
+        self.assertEqual([f.getpixel((0, 0))[0] for f in wide[:10]], list(range(5, 100, 10)))
+        with patch.object(pv, 'memory_candidates', lambda chunks, recent, cfg: []):
+            self.assertEqual(pv.wide_context([], RECENT, 10), [])
+
     def test_env_overrides(self):
         import os
         with patch.dict(os.environ, {'PRISM_VOI_LAM': '0.3', 'PRISM_VOI_REACH': '120', 'PRISM_VOI_RANKING': 'recency'}):

@@ -11,7 +11,8 @@
 # PARTS=2 submits two jobs that share the videos (8 parts, 4 GPUs each); not for streambench, which is judged at the end.
 # ONLY_PART=1 (with PARTS=2) resumes just the second one.
 # A shard that crashes is started again (up to 3 times, the last on the next GPU) and continues after its last video.
-# LIMIT=1 runs only the first video of each shard into a separate *_smoke folder.
+# LIMIT=1 runs only the first video of each shard into a separate *_smoke folder (another folder ending: SUFFIX=_timing).
+#   bash main_experiments/tools/oasis_official/oasis_official.sh latency ovo     # mean seconds per answer, all shards
 # The question file is split into SHARDS parts by video (their streams stay whole), one GPU each; nothing in the
 # questions or answers changes. Their eval.py resumes by video index from its own output file.
 set -euo pipefail
@@ -31,7 +32,7 @@ DS=$REPO/datasets
 OUT=$R/reports/oasis_official
 GPUS=4 PARTS=${PARTS:-1} PART=${PART:-0}
 SHARDS=$((GPUS * PARTS))
-[[ -z ${LIMIT:-} ]] || TAG+=_smoke
+[[ -z ${LIMIT:-} ]] || TAG+=${SUFFIX:-_smoke}
 SELF=main_experiments/tools/oasis_official/oasis_official.sh
 STREAMBENCH_VIDEOS=${STREAMBENCH_VIDEOS:-$R/data/streambench_v0_3}
 OVO_VIDEOS=${OVO_VIDEOS:-$R/data/ovo_bench/chunked_videos}
@@ -66,7 +67,7 @@ EOF
   done
 }
 
-case ${1:?setup, videos, submit, run or score} in
+case ${1:?setup, videos, submit, run, score or latency} in
 setup)
   mkdir -p third_party
   [[ -d $REPO/.git ]] || git clone -q https://github.com/Solus-sano/OASIS "$REPO"
@@ -170,5 +171,16 @@ for name, (n, c) in sorted(tasks.items()):
     print(f'  {name}: {c}/{n} = {100 * c / n:.2f}')
 EOF
   ;;
-*) echo "setup, videos, submit, run or score" >&2; exit 2 ;;
+latency)
+  b=${2:?ovo, streamingbench or streambench}
+  python3 - "$OUT/$b$TAG" <<'EOF'
+import glob, json, sys
+rows = [json.loads(l) for p in glob.glob(f'{sys.argv[1]}/shard*/latency.jsonl') for l in open(p) if l.strip()]
+if not rows:
+    raise SystemExit(f'{sys.argv[1]}: no timing stored')
+mean = lambda k: sum(r[k] for r in rows) / len(rows)
+print(f"{sys.argv[1]}: {len(rows)} answers, {mean('answer_s'):.1f} s per answer, {mean('upkeep_s'):.1f} s of memory upkeep per question")
+EOF
+  ;;
+*) echo "setup, videos, submit, run, score or latency" >&2; exit 2 ;;
 esac

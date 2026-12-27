@@ -238,6 +238,8 @@ class Config:
     caption_propose: bool = False  # open-ended, with caption_gate: always let the captions propose an answer. Sampled
                                    #   SE only sees answers R itself produces, so it is 0 when R is confidently wrong;
                                    #   a differing proposal joins the hypotheses, R is re-scored, the same test decides
+    extra: bool = False       # after all timing, also record what stronger second steps would answer (extra_answers):
+    extra_wide: int = 10      #   thinking first (OASIS's prompt idea), and this many frames spread over the whole past
 
 
 def config_from_env():
@@ -459,6 +461,68 @@ def select(qa, chunks, recent, prompt, clip, stats, config):
     return final_frames, final, meta
 
 
+THINK = ('\n\nThink first, in at most 60 words: say what the frames show about this question, and say so if they do not '
+         'show it. Then write the final answer inside <answer> and </answer>. Inside the tags: ')
+THINK_TOKENS = 200
+
+
+def think_prompt(prompt):
+    """The same question, but reasons first; the benchmark's own answer rule (its last sentence) moves into the tags."""
+    import re
+    rule = re.search(r'(Only give [^\n]*|Answer Yes or No only\.?)\s*$', prompt, flags=re.I)
+    body, rule = (prompt[:rule.start()].rstrip(), rule.group(1)) if rule else (prompt.rstrip(), 'the answer only.')
+    return body + THINK + rule
+
+
+def tagged_answer(text):
+    """What stands in the last <answer> tag (a missing closing tag is accepted); without a tag, the whole reply."""
+    import re
+    hits = re.findall(r'<answer>\s*(.*?)\s*(?:</answer>|$)', text, flags=re.S | re.I)
+    return hits[-1] if hits and hits[-1] else text
+
+
+def extra_answers(qa, prompt, final_frames, wide_frames):
+    """Second steps for questions PRISM leaves unsure, recorded for every question so that any threshold can be replayed
+    offline (main_experiments/tools/extra_replay.py): `think` = PRISM's own frames, reasons first; `wide` = R plus frames
+    spread over the whole past; `wide_think` = both. They never change PRISM's answer or its timing."""
+    from lib.minicpm.progressive_arbitration import extract_options
+    options, out = extract_options(prompt), {}
+
+    def run(name, frames, text_prompt, tokens=None, score=False):
+        saved, start = qa.max_new_tokens, time.perf_counter()
+        qa.max_new_tokens = tokens or saved
+        try:
+            row = {}
+            if score and options:
+                probs, _pred = option_distribution(qa, frames, text_prompt, options)
+                row['se'] = semantic_entropy_mcq(probs)
+            text = qa.generate_from_frames(frames, text_prompt)
+            row.update(text=text, answer=tagged_answer(text) if tokens else text, frames=len(frames))
+        except Exception as error:  # An extra must never lose PRISM's own answer.
+            row = dict(error=f'{type(error).__name__}: {error}'[:200])
+        finally:
+            qa.max_new_tokens = saved
+        out[name] = dict(row, ms=(time.perf_counter() - start) * 1000)
+
+    thinking = think_prompt(prompt)
+    run('think', final_frames, thinking, THINK_TOKENS)
+    if wide_frames:
+        run('wide', wide_frames, prompt, score=True)
+        run('wide_think', wide_frames, thinking, THINK_TOKENS)
+    return out
+
+
+def wide_context(history, recent, count):
+    """R plus `count` frames spread evenly over everything before it (all of them when there are fewer)."""
+    past = memory_candidates(history, recent, Config(reach=float('inf'), min_gap=0.0, horizon=10 ** 9))
+    if not past or count < 1:
+        return []
+    if len(past) > count:  # The middle frame of each of `count` equal parts.
+        past = [past[int((i + 0.5) * len(past) / count)] for i in range(count)]
+    size = recent.frames[0].size
+    return [c['frame'] if c['frame'].size == size else c['frame'].resize(size) for c in past] + list(recent.frames)
+
+
 def query(qa, video_path, prompt, chunk_duration, fps, recent_frames_only, video_start=None, video_end=None,
           cdas_config=None):
     from lib.minicpm import baseline as base
@@ -572,6 +636,16 @@ def query(qa, video_path, prompt, chunk_duration, fps, recent_frames_only, video
     if config.trace and config.signals:  # After all timing: StreamScout-style self-assessment of every traced context.
         for row in meta['trace']:
             row['p_insufficient'] = insufficiency(qa, contexts[row['depth']], prompt)
+    if config.extra:  # After all timing.
+        try:
+            everything, _backend = decode_video_to_chunks_qwen(video_path, 1.0, 1.0, None, video_start=video_start,
+                                                               video_end=video_end)
+            wide = wide_context(everything, recent, config.extra_wide)
+        except Exception as error:  # An extra must never lose PRISM's own answer.
+            print(f'[extra] no wide context: {type(error).__name__}: {error}', flush=True)
+            wide = []
+        with torch.inference_mode():
+            meta['extra'] = extra_answers(qa, prompt, frames, wide)
     if config.trace and meta['format'] == 'mcq':
         # After all timing: each traced context's own generated answer, so a lambda replay scores exactly what that
         # lambda would have answered (the trace's `prediction` is the option-logit argmax used for SE).

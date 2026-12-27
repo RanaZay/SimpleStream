@@ -20,14 +20,18 @@ two names they import from transformers are pointed at the other model, printed 
   - Qwen3.5 gets enable_thinking=False in the chat template (it thinks by default and would not reach an answer);
   - MiniCPM gets the frames of each of their videos as images in order, as in all our MiniCPM runs, because its
     processor does not take their Qwen video inputs.
+Timing (nothing in the answers changes): the seconds of every answer, and of the memory work between answers, go to
+latency.jsonl in the output folder, because their eval.py does not measure time. Video reading is not included.
 Everything after `--` is passed to their eval.py, e.g.
   python run_official.py --oasis third_party/OASIS -- --metadata metadata/eval_ovo_bench.json --output_dir out
 """
 import argparse
+import json
 import logging
 import os
 import runpy
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -162,6 +166,37 @@ def use_backbone(backbone):
         raise SystemExit('the model swap did not take effect in this transformers version')
 
 
+def time_answers(path):
+    """Write one line per answered question: seconds from question to answer, and memory seconds since the last one."""
+    from src.oasis.model import OasisModel
+    answer, remember, reset = OasisModel.process_query, OasisModel.process_stream_input, OasisModel.reset
+    state = dict(upkeep=0.0, frames=0)
+
+    def process_stream_input(self, *args, **kwargs):
+        start = time.perf_counter()
+        try:
+            return remember(self, *args, **kwargs)
+        finally:
+            state['upkeep'] += time.perf_counter() - start
+            state['frames'] += 1
+
+    def process_query(self, *args, **kwargs):
+        start = time.perf_counter()
+        response = answer(self, *args, **kwargs)
+        row = dict(answer_s=time.perf_counter() - start, upkeep_s=state['upkeep'], stream_frames=state['frames'])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a') as f:
+            f.write(json.dumps(row) + '\n')
+        state.update(upkeep=0.0, frames=0)
+        return response
+
+    def fresh(self, *args, **kwargs):  # called before every video
+        state.update(upkeep=0.0, frames=0)
+        return reset(self, *args, **kwargs)
+
+    OasisModel.process_query, OasisModel.process_stream_input, OasisModel.reset = process_query, process_stream_input, fresh
+
+
 def main():
     if '--' not in sys.argv:
         raise SystemExit('usage: run_official.py --oasis <repo> -- <eval.py arguments>')
@@ -181,6 +216,9 @@ def main():
     torchvision.io.read_video = read_same_frames  # their stream.py calls io.read_video, only when decord fails
     if args.backbone != 'qwen3-vl':
         use_backbone(args.backbone)
+    output = next((v for k, v in zip(sys.argv[cut + 1:], sys.argv[cut + 2:]) if k == '--output_dir'), None)
+    if output:
+        time_answers(Path(output).resolve() / 'latency.jsonl')
     import torch
     import transformers
     print(f'OASIS {repo}, torch {torch.__version__}, transformers {transformers.__version__}, '

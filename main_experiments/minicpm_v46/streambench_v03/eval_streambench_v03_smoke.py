@@ -138,6 +138,8 @@ ANSWER_STYLES = {
     "concise": "Give a concise direct answer.",
     # StreamBench references are full sentences; the same instruction goes to every method.
     "sentence": "Answer in one complete sentence.",
+    # The same with a length limit: after "one sentence", StreamScout still wrote 72 words per answer and Recent-6 24.
+    "short": "Answer in one complete sentence of at most 25 words.",
 }
 
 

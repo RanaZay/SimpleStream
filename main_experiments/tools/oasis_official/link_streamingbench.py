@@ -36,9 +36,10 @@ def main():
         same = sum(q in ours.get(name, ()) for q in asked)
         if (videos / name).is_file() and 2 * same > len(asked):
             target.parent.mkdir(parents=True, exist_ok=True)
-            if target.is_symlink():
-                target.unlink()
-            target.symlink_to(videos / name)
+            if not (target.is_symlink() and target.readlink() == videos / name):  # a running job may be using it
+                if target.is_symlink():  # never a real file
+                    target.unlink()
+                target.symlink_to(videos / name)
             linked += 1
             continue
         best = max(ours, key=lambda n: sum(q in ours[n] for q in asked))

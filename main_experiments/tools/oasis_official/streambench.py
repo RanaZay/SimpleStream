@@ -24,9 +24,10 @@ def link(metadata, videos, datasets):
             missing.append(name)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_symlink():
-            target.unlink()
-        target.symlink_to(source)
+        if not (target.is_symlink() and target.readlink() == Path(source)):  # a running job may be using it
+            if target.is_symlink():  # never a real file
+                target.unlink()
+            target.symlink_to(source)
     print(f'linked {len(names) - len(missing)} StreamBench videos, {len(missing)} not found' +
           (f'; first: {missing[:3]}' if missing else ''))
 

@@ -9,6 +9,7 @@
 # OASIS files stay unedited; run_official.py --backbone swaps the model (see there). Benchmark `streambench` is judged by
 # our StreamBench judge, because their code does not score open-ended answers. `run` is `submit` inside a held node.
 # PARTS=2 submits two jobs that share the videos (8 parts, 4 GPUs each); not for streambench, which is judged at the end.
+# ONLY_PART=1 (with PARTS=2) resumes just the second one.
 # A shard that crashes is started again (up to 3 times, the last on the next GPU) and continues after its last video.
 # LIMIT=1 runs only the first video of each shard into a separate *_smoke folder.
 # The question file is split into SHARDS parts by video (their streams stay whole), one GPU each; nothing in the
@@ -94,7 +95,7 @@ videos)  # only the video links and the check, without the installs
 submit)
   b=${2:?ovo, streamingbench or streambench}; meta $b > /dev/null; mkdir -p logs
   [[ $b != streambench || $PARTS == 1 ]] || { echo "streambench: PARTS=1 only" >&2; exit 2; }
-  for part in $(seq 0 $((PARTS - 1))); do sbatch --parsable --job-name=oasis_official_$b$TAG --partition=faculty --qos=${QOS:-gtqos} --nodes=1 --gres=gpu:$GPUS \
+  for part in ${ONLY_PART:-$(seq 0 $((PARTS - 1)))}; do sbatch --parsable --job-name=oasis_official_$b$TAG --partition=faculty --qos=${QOS:-gtqos} --nodes=1 --gres=gpu:$GPUS \
     --cpus-per-task=32 --mem=360G --time=${TIME:-24:00:00} --output=logs/%x-%j.out --export=ALL,MODEL="$MODEL",PARTS=$PARTS,PART=$part \
     --wrap "cd $R && bash $SELF run $b"; done ;;
 run)  # inside a GPU job

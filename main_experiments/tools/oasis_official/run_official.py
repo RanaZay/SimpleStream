@@ -10,6 +10,10 @@ do here is changed, from outside their files, and each change is printed when it
   2. Our ROCm fix for the image patch layer (lib/minicpm/patch_embed_fix.py): above 2^24 patches x channels the
      Conv3d kernel fails to launch and returns garbage; the fix splits the batch and matches a CPU reference exactly.
      Smaller inputs take the original path.
+  3. Videos decord cannot read go through torchvision's read_video in their code. It converts every frame of the video,
+     each with its own set of threads, and stops on long videos ("Resource temporarily unavailable", jobs 753191 and
+     753192). read_same_frames() decodes the same way but converts only the frames their code then picks, one at a
+     time. Same pixels (tests/test_oasis_official_video.py).
 Other backbones (--backbone qwen3.5 or minicpm; the authors only released Qwen3-VL): their files still run unedited, but the
 two names they import from transformers are pointed at the other model, printed as "[backbone change]":
   - the model is loaded with AutoModelForImageTextToText;
@@ -52,6 +56,50 @@ def patch_model_loading():
         return model
 
     mu.PreTrainedModel.from_pretrained = classmethod(from_pretrained)
+
+
+def read_same_frames(filename, pts_unit='sec', output_format='TCHW'):
+    """torchvision.io.read_video as their stream.py uses it (whole video, size(0), video[indices], info['video_fps'])."""
+    import av
+    import numpy as np
+    import torch
+    from av.video.reformatter import VideoReformatter
+    if (pts_unit, output_format) != ('sec', 'TCHW'):
+        raise ValueError('only the call made by their stream.py is covered')
+
+    def frames(container):
+        """Decoded frames up to the first decoding error, where read_video also stops without a message."""
+        container.seek(0, any_frame=False, backward=True, stream=container.streams.video[0])
+        try:
+            yield from enumerate(container.decode(video=0))
+        except av.FFmpegError:
+            return
+
+    with av.open(filename, metadata_errors='ignore') as container:
+        rate = container.streams.video[0].average_rate
+        position = {frame.pts: i for i, frame in frames(container)}  # a repeated time stamp keeps its last frame
+    order = [position[t] for t in sorted(position) if t >= 0]
+
+    class Video:
+        def size(self, dim):
+            assert dim == 0
+            return len(order)
+
+        def __getitem__(self, index):
+            wanted = [order[i] for i in index.tolist()]
+            if not wanted:
+                return torch.empty((0, 3, 1, 1), dtype=torch.uint8)
+            needed, last, images, convert = set(wanted), max(wanted), {}, VideoReformatter()
+            with av.open(filename, metadata_errors='ignore') as container:
+                for i, frame in frames(container):
+                    if i in needed:
+                        images[i] = convert.reformat(frame, format='rgb24').to_ndarray()
+                    if i >= last:
+                        break
+            return torch.as_tensor(np.stack([images[i] for i in wanted])).permute(0, 3, 1, 2)
+
+    print(f'[reader change 3] {filename}: {len(order)} frames, only the used ones converted', flush=True)
+    return Video(), None, {'video_fps': float(rate)}
 
 
 class OtherProcessor:
@@ -129,6 +177,8 @@ def main():
     os.chdir(repo)  # their imports are `from src.oasis ...` and their paths are relative to the repo
     sys.path.insert(0, str(repo))
     patch_model_loading()
+    import torchvision.io
+    torchvision.io.read_video = read_same_frames  # their stream.py calls io.read_video, only when decord fails
     if args.backbone != 'qwen3-vl':
         use_backbone(args.backbone)
     import torch

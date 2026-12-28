@@ -9,6 +9,7 @@
 # STYLE=short asks every method on StreamBench for at most 25 words (default: sentence).
 # BENCHES limits the benchmarks (e.g. BENCHES="ovo streamingbench" on an account without the StreamBench judge model);
 # JUDGE=0 only writes the StreamBench answers (account without the judge model); judge them elsewhere with judge_partial_amd.sh.
+# TIME sets the time limit of OVO-Bench and StreamingBench runs (default 12:00:00).
 # QOS picks the Slurm QOS (default gtqos).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -35,6 +36,7 @@ for method in $METHODS; do
     prism) vars="PRISM_VOI_LAM=0" ;;  # PRISM-VoI, frames only (30 s reach, MobileCLIP), the final method
     prism_fast) vars="PRISM_VOI_LAM=0.1" ;;  # the same with lambda 0.1, the fast setting
     prism_extra) vars="PRISM_VOI_LAM=0,PRISM_VOI_EXTRA=1" ;;  # prism, and what stronger second steps would answer (extra_replay.py)
+    prism_stack) vars="PRISM_VOI_LAM=0,PRISM_VOI_EXTRA=1,PRISM_VOI_EXTRA_STEPS=wide_think+wide_voi_think+wide_far_think+wide16_think" ;;  # PRISM on top of the 16-frame second step
     *) echo "unknown method $method" >&2; exit 2 ;;
   esac
   for bench in ovo streamingbench; do
@@ -44,7 +46,7 @@ for method in $METHODS; do
       oasis) launcher=$M/$bench/submit_oasis_paper_amd.sh ;;
       *) launcher=$M/$bench/submit_prism_voi_amd.sh ;;
     esac
-    id=$(sbatch --parsable $GPU4 --time=12:00:00 --job-name="c_${TAG}_${method}_${bench}" --export="$BASE,$vars" "$launcher")
+    id=$(sbatch --parsable $GPU4 --time=${TIME:-12:00:00} --job-name="c_${TAG}_${method}_${bench}" --export="$BASE,$vars" "$launcher")
     log "$method" "$bench" "$id"
   done
   [[ " $BENCHES " == *" streambench "* ]] || continue

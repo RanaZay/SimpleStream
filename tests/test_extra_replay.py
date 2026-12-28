@@ -59,3 +59,12 @@ def test_second_step_goes_only_to_past_questions(capsys):
     assert er.past_step(r, 'ovo')[1] == ['prism', 'prism']
     er.type_report(r, 'streamingbench', er.answers(r, 'prism', float('inf')))
     assert 'CEILING' not in capsys.readouterr().out
+
+
+def test_stacked_steps_are_compared_with_wide_think(capsys):
+    r = rows(400)
+    for i, x in enumerate(r):
+        x['kind'] = 'past' if i % 2 else 'now'
+        x['ok'].update(wide_think=i % 4 == 1, wide_voi_think=i % 4 in (1, 3))
+    er.stack_report(r, 'streamingbench', ['wide_voi_think'])
+    assert '| past: wide_voi_think | +25.00 |' in capsys.readouterr().out

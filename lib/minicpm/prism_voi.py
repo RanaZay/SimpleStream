@@ -240,6 +240,7 @@ class Config:
                                    #   a differing proposal joins the hypotheses, R is re-scored, the same test decides
     extra: bool = False       # after all timing, also record what stronger second steps would answer (extra_answers):
     extra_wide: int = 10      #   thinking first (OASIS's prompt idea), and this many frames spread over the whole past
+    extra_steps: str = 'think+wide+wide_think'  # which of them; also wide16_think, wide_voi_think, wide_far_think
 
 
 def config_from_env():
@@ -362,6 +363,13 @@ def select(qa, chunks, recent, prompt, clip, stats, config):
         captions = sm.relevant_captions(captions, question, clip, config.caption_topk, stats)
         return sm.with_captions(captions, prompt, note=config.caption_note)
 
+    def with_memory(trial):
+        times = getattr(recent, 'frame_times', None)
+        if times is None:  # R is the newest evidence: every memory frame comes before it.
+            return [f for _t, f, _c in trial] + base
+        merged = sorted([(t, f) for t, f, _c in trial] + list(zip(times, recent.frames)), key=lambda x: x[0])
+        return [f for _t, f in merged] + base[len(recent.frames):]
+
     if config.captions and not config.caption_gate:
         prompt = caption_prompt()
     ev = Evaluator(qa, prompt, question, options, config)
@@ -408,7 +416,7 @@ def select(qa, chunks, recent, prompt, clip, stats, config):
             frame = cand['frame'] if cand['frame'].size == recent.frames[0].size else cand['frame'].resize(recent.frames[0].size)
             previous = chain if config.trace else accepted
             trial = sorted(previous + [(cand['end'], frame, cand)], key=lambda x: x[0])
-            contexts[j] = [f for _t, f, _c in trial] + base
+            contexts[j] = with_memory(trial)
             if not options:  # The hypothesis set may grow under the new context; re-score the current one on it.
                 ev.answer(j, contexts[j])
             with ptimed(stats, 'context_uncertainty_ms'):
@@ -481,46 +489,98 @@ def tagged_answer(text):
     return hits[-1] if hits and hits[-1] else text
 
 
-def extra_answers(qa, prompt, final_frames, wide_frames):
+def _record(qa, prompt, out, name, frames, text_prompt, tokens=None, score=False):
+    """One extra answer into out[name]; a failure is stored and never loses PRISM's own answer."""
+    from lib.minicpm.progressive_arbitration import extract_options
+    options, saved, start = extract_options(prompt), qa.max_new_tokens, time.perf_counter()
+    qa.max_new_tokens = tokens or saved
+    try:
+        row = {}
+        if score and options:
+            probs, _pred = option_distribution(qa, frames, text_prompt, options)
+            row['se'] = semantic_entropy_mcq(probs)
+        text = qa.generate_from_frames(frames, text_prompt)
+        row.update(text=text, answer=tagged_answer(text) if tokens else text, frames=len(frames))
+    except Exception as error:
+        row = dict(error=f'{type(error).__name__}: {error}'[:200])
+    finally:
+        qa.max_new_tokens = saved
+    out[name] = dict(row, ms=(time.perf_counter() - start) * 1000)
+
+
+def extra_answers(qa, prompt, final_frames, wide_frames, steps=('think', 'wide', 'wide_think')):
     """Second steps for questions PRISM leaves unsure, recorded for every question so that any threshold can be replayed
     offline (main_experiments/tools/extra_replay.py): `think` = PRISM's own frames, reasons first; `wide` = R plus frames
     spread over the whole past; `wide_think` = both. They never change PRISM's answer or its timing."""
-    from lib.minicpm.progressive_arbitration import extract_options
-    options, out = extract_options(prompt), {}
-
-    def run(name, frames, text_prompt, tokens=None, score=False):
-        saved, start = qa.max_new_tokens, time.perf_counter()
-        qa.max_new_tokens = tokens or saved
-        try:
-            row = {}
-            if score and options:
-                probs, _pred = option_distribution(qa, frames, text_prompt, options)
-                row['se'] = semantic_entropy_mcq(probs)
-            text = qa.generate_from_frames(frames, text_prompt)
-            row.update(text=text, answer=tagged_answer(text) if tokens else text, frames=len(frames))
-        except Exception as error:  # An extra must never lose PRISM's own answer.
-            row = dict(error=f'{type(error).__name__}: {error}'[:200])
-        finally:
-            qa.max_new_tokens = saved
-        out[name] = dict(row, ms=(time.perf_counter() - start) * 1000)
-
-    thinking = think_prompt(prompt)
-    run('think', final_frames, thinking, THINK_TOKENS)
-    if wide_frames:
-        run('wide', wide_frames, prompt, score=True)
-        run('wide_think', wide_frames, thinking, THINK_TOKENS)
+    out, thinking = {}, think_prompt(prompt)
+    if 'think' in steps:
+        _record(qa, prompt, out, 'think', final_frames, thinking, THINK_TOKENS)
+    if wide_frames and 'wide' in steps:
+        _record(qa, prompt, out, 'wide', wide_frames, prompt, score=True)
+    if wide_frames and 'wide_think' in steps:
+        _record(qa, prompt, out, 'wide_think', wide_frames, thinking, THINK_TOKENS)
     return out
 
 
-def wide_context(history, recent, count):
-    """R plus `count` frames spread evenly over everything before it (all of them when there are fewer)."""
+def wide_recent(history, recent, count, newest=0):
+    """R plus `count` frames spread evenly over everything before it (all of them when there are fewer), as a context
+    select() can start from. `newest`: this many frames right before R are kept as well (10 = the 16 newest frames)."""
+    from types import SimpleNamespace
     past = memory_candidates(history, recent, Config(reach=float('inf'), min_gap=0.0, horizon=10 ** 9))
-    if not past or count < 1:
-        return []
+    near = past[len(past) - newest:] if 0 < newest <= len(past) else past if newest else []
+    past = past[:len(past) - len(near)]
     if len(past) > count:  # The middle frame of each of `count` equal parts.
         past = [past[int((i + 0.5) * len(past) / count)] for i in range(count)]
-    size = recent.frames[0].size
-    return [c['frame'] if c['frame'].size == size else c['frame'].resize(size) for c in past] + list(recent.frames)
+    size, chosen = recent.frames[0].size, past[:max(0, count)] + near
+    return SimpleNamespace(
+        frames=[c['frame'] if c['frame'].size == size else c['frame'].resize(size) for c in chosen] + list(recent.frames),
+        frame_times=[c['end'] for c in chosen] + [float('inf')] * len(recent.frames),
+        selected_chunks=recent.selected_chunks, added=len(chosen))
+
+
+def wide_context(history, recent, count):
+    wide = wide_recent(history, recent, count)
+    return wide.frames if wide.added else []
+
+
+FAR_POOL = 64  # frames of the whole past that wide_far_think ranks, spread evenly
+
+
+def stacked_answers(qa, prompt, history, recent, clip, config, out):
+    """PRISM on top of the wide context, recorded into `out` for offline comparison with `wide_think`:
+    `wide_voi_think` = start from the wide context, add up to 3 memory frames (last 30 s) while each lowers the semantic
+    entropy by more than lam, then reason first; `wide_far_think` = the same with memory from the whole past;
+    `wide_voi` / `wide_far` = the same frames without reasoning; `wide16_think` = the 16 newest frames plus the spread
+    ones, reasons first."""
+    steps = config.extra_steps.split('+')
+    if 'wide16_think' in steps:
+        more = wide_recent(history, recent, config.extra_wide, newest=10)
+        if more.added:
+            _record(qa, prompt, out, 'wide16_think', more.frames, think_prompt(prompt), THINK_TOKENS)
+    wide = wide_recent(history, recent, config.extra_wide)
+    if not wide.added:
+        return
+    history = list(history)
+    spread = [history[int((i + 0.5) * len(history) / FAR_POOL)] for i in range(FAR_POOL)] if len(history) > FAR_POOL else history
+    for name, chunks, reach in (('wide_voi', history, config.reach), ('wide_far', spread, float('inf'))):
+        if name + '_think' not in steps:
+            continue
+        start = time.perf_counter()
+        try:
+            plain = replace(config, reach=reach, trace=False, signals=False, extra=False, captions=False, hires=False)
+            frames, final, meta = select(qa, chunks, wide, prompt, clip, {}, plain)
+        except Exception as error:
+            out[name + '_think'] = dict(error=f'{type(error).__name__}: {error}'[:200])
+            continue
+        ms = (time.perf_counter() - start) * 1000
+        added = meta['selected_memory_depth']
+        out[name] = dict(answer=final['text'], frames=len(frames), added=added, se_start=meta['se_reference'],
+                         se=meta['se_final'], times=meta['memory_times'], ms=ms)
+        if not added and 'answer' in out.get('wide_think', {}):  # The same frames and prompt: the same greedy answer.
+            out[name + '_think'] = dict(out['wide_think'])
+        else:
+            _record(qa, prompt, out, name + '_think', frames, think_prompt(prompt), THINK_TOKENS)
+        out[name + '_think'].update(added=added, ms=out[name + '_think']['ms'] + max(0.0, ms - final['ms']))
 
 
 def query(qa, video_path, prompt, chunk_duration, fps, recent_frames_only, video_start=None, video_end=None,
@@ -641,11 +701,18 @@ def query(qa, video_path, prompt, chunk_duration, fps, recent_frames_only, video
             everything, _backend = decode_video_to_chunks_qwen(video_path, 1.0, 1.0, None, video_start=video_start,
                                                                video_end=video_end)
             wide = wide_context(everything, recent, config.extra_wide)
+            steps = config.extra_steps.split('+')
         except Exception as error:  # An extra must never lose PRISM's own answer.
             print(f'[extra] no wide context: {type(error).__name__}: {error}', flush=True)
-            wide = []
-        with torch.inference_mode():
-            meta['extra'] = extra_answers(qa, prompt, frames, wide)
+            everything, wide, steps = [], [], ['think']
+        devices = [torch.cuda.current_device()] if torch.cuda.is_available() else []
+        with torch.inference_mode(), torch.random.fork_rng(devices=devices):  # The next question samples as without extras.
+            meta['extra'] = extra_answers(qa, prompt, frames, wide, steps)
+            if wide and {'wide16_think', 'wide_voi_think', 'wide_far_think'} & set(steps):
+                try:
+                    stacked_answers(qa, prompt, everything, recent, clip, config, meta['extra'])
+                except Exception as error:
+                    print(f'[extra] stacked steps: {type(error).__name__}: {error}', flush=True)
     if config.trace and meta['format'] == 'mcq':
         # After all timing: each traced context's own generated answer, so a lambda replay scores exactly what that
         # lambda would have answered (the trace's `prediction` is the option-logit argmax used for SE).

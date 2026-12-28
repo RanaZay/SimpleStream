@@ -278,6 +278,47 @@ class Controller(unittest.TestCase):
         with patch.object(pv, 'memory_candidates', lambda chunks, recent, cfg: []):
             self.assertEqual(pv.wide_context([], RECENT, 10), [])
 
+    def test_prism_on_top_of_the_wide_context(self):
+        many = [dict(frame=frame(i), end=float(i), start=float(i)) for i in range(100)]
+        spread = [int((i + 0.5) * 10) for i in range(10)]  # times of the 10 spread frames: 5, 15, ..., 95
+        with patch.object(pv, 'memory_candidates', lambda chunks, recent, cfg: list(many)):
+            near = pv.wide_recent([], RECENT, 10, newest=10)
+        reds = [f.getpixel((0, 0))[0] for f in near.frames]
+        self.assertEqual((len(reds), reds[10:20]), (26, list(range(90, 100))))
+        self.assertEqual(reds, sorted(reds))
+        seen = []
+
+        class Thinker(QA):
+            max_new_tokens = 256
+
+            def generate_from_frames(self, frames, prompt):
+                seen.append(([f.getpixel((0, 0))[0] for f in frames], self.max_new_tokens))
+                return 'x <answer>A</answer>' if self.max_new_tokens == pv.THINK_TOKENS else 'B'
+
+        def go(by_frames):
+            seen.clear()
+            pool = [dict(many[i], distance=1.0) for i in (92, 50, 3)]
+            def candidates(chunks, recent, cfg):
+                return list(many) if cfg.horizon == 10 ** 9 else list(pool)
+            qa, out = Thinker({}), dict(wide_think=dict(answer='D', ms=7.0))
+            config = pv.Config(lam=0.0, extra=True, extra_steps='wide_think+wide_voi_think+wide16_think')
+            with patch.object(pv, 'memory_candidates', candidates), \
+                 patch.object(pu, 'rank', lambda eligible, q, clip, stats, cfg: list(eligible)), \
+                 patch('lib.minicpm.progressive_arbitration.sync', lambda: None), \
+                 patch.object(pv, 'option_distribution', lambda qa_, frames, p, o: (dist(by_frames[len(frames)]), 'A')):
+                pv.stacked_answers(qa, MCQ, [], RECENT, None, config, out)
+            self.assertEqual(qa.max_new_tokens, 256)
+            return out
+        out = go({16: 0.5, 17: 0.6, 18: 0.7, 19: 0.65})  # two frames pay, the third does not
+        self.assertEqual((out['wide_voi']['added'], out['wide_voi']['answer'], out['wide_voi_think']['answer']), (2, 'B', 'A'))
+        frames, tokens = seen[-1]
+        self.assertEqual((frames, tokens), (sorted(spread + [92, 50]) + list(range(100, 106)), pv.THINK_TOKENS))  # time order
+        self.assertEqual((out['wide16_think']['frames'], 'wide_far_think' in out), (26, False))
+        out = go({16: 0.5, 17: 0.4})  # nothing pays: the stored wide_think answer is reused, not generated again
+        self.assertEqual((out['wide_voi']['added'], out['wide_voi_think']['answer']), (0, 'D'))
+        self.assertGreaterEqual(out['wide_voi_think']['ms'], 7.0)
+        self.assertEqual(out['wide_think'], dict(answer='D', ms=7.0))
+
     def test_env_overrides(self):
         import os
         with patch.dict(os.environ, {'PRISM_VOI_LAM': '0.3', 'PRISM_VOI_REACH': '120', 'PRISM_VOI_RANKING': 'recency'}):

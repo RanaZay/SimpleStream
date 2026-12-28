@@ -6,7 +6,9 @@ answers to every question: `think` (PRISM's frames, reasons first), `wide` (rece
 past) and `wide_think`. Policy tested here: keep PRISM's answer when its final uncertainty is at most T, otherwise take
 the second step's answer. The step and T are chosen on one half of the videos and scored on the other, then swapped, so
 the reported score never comes from questions used to choose. T = -1 always uses the second step; the choice may also
-be to keep PRISM. Strict reading of rescore_verbose_replies.py for every answer.
+be to keep PRISM. A last part gives the second step only to questions whose text asks about earlier video (the fixed word
+rules of question_router.py, which never see the task label or the options). Strict reading of
+rescore_verbose_replies.py for every answer.
 
   python main_experiments/tools/extra_replay.py --benchmark ovo --run <dir>
 """
@@ -18,7 +20,8 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from main_experiments.tools.benchmark_tables import headline, paired_test, table  # noqa: E402
+from main_experiments.tools.benchmark_tables import OVO_GROUPS, headline, paired_test, table  # noqa: E402
+from main_experiments.tools.question_router import classify, question_text  # noqa: E402
 from main_experiments.tools.rescore_verbose_replies import key, strict, task  # noqa: E402
 from main_experiments.tools.selective_answering import halves  # noqa: E402
 from main_experiments.tools.summarize_progressive_arbitration import profile, records  # noqa: E402
@@ -39,7 +42,7 @@ def load(path, benchmark):
             e = extra.get(step) or {}
             ok[step] = bool(strict(dict(r, response=e['answer']), benchmark)[0]) if 'answer' in e else ok['prism']
             ms[step] = e.get('ms') or 0.0
-        rows.append(dict(key=key(r, benchmark), task=task(r, benchmark), video=video, ok=ok, ms=ms,
+        rows.append(dict(kind=classify(question_text(r)), key=key(r, benchmark), task=task(r, benchmark), video=video, ok=ok, ms=ms,
                          se=meta.get('se_final'), extra=bool(extra)))
     return rows
 
@@ -47,6 +50,52 @@ def load(path, benchmark):
 def answers(rows, step, threshold):
     """{question: (task, correct)} when questions with uncertainty above `threshold` take the second step."""
     return {r['key']: (r['task'], r['ok'][step if r['se'] is not None and r['se'] > threshold else 'prism']) for r in rows}
+
+
+def by_type(rows, steps, use):
+    """Second step where use(row), PRISM elsewhere; steps: one step, or {question: step}."""
+    pick = (lambda r: steps) if isinstance(steps, str) else (lambda r: steps[r['key']])
+    return {r['key']: (r['task'], r['ok'][pick(r) if use(r) else 'prism']) for r in rows}
+
+
+def past_step(rows, benchmark):
+    """{question: step} for past questions; the step is chosen on the other half of the videos (or stays PRISM)."""
+    half, out, picks = halves([r['video'] for r in rows]), {}, []
+    past = lambda r: r['kind'] == 'past'
+    for h in (0, 1):
+        other = [r for r, x in zip(rows, half) if x != h]
+        step = max(('prism', *STEPS), key=lambda s: headline(list(by_type(other, s, past).values()), benchmark))
+        out.update({r['key']: step for r, x in zip(rows, half) if x == h})
+        picks.append(step)
+    return out, picks
+
+
+def type_report(rows, benchmark, base):
+    past, group = (lambda r: r['kind'] == 'past'), {t: g for g, ts in OVO_GROUPS for t in ts}
+    print('\n## Second step only for questions about the past, detected from the question text\n')
+    tasks = sorted({r['task'] for r in rows})
+    print('Detected as past: ' + ', '.join(
+        f"{t} {100 * np.mean([past(r) for r in rows if r['task'] == t]):.0f}%" for t in tasks) + '\n')
+    chosen, picks = past_step(rows, benchmark)
+    policies = [(f'past: {s}', s, past) for s in STEPS]
+    policies.append((f"past: step chosen on the other half ({' / '.join(picks)})", chosen, past))
+    if benchmark == 'ovo':  # Ceiling only: reads the benchmark's labels, which a real system does not have.
+        policies += [('CEILING, true labels: Backward: wide_think', 'wide_think', lambda r: group[r['task']] == 'Backward'),
+                     ('CEILING, true labels: all but Real-Time: wide_think', 'wide_think', lambda r: group[r['task']] in ('Backward', 'Forward'))]
+    out = []
+    for name, step, use in policies:
+        new = by_type(rows, step, use)
+        t = paired_test(base, new, benchmark)
+        line = [name, f"{100 * np.mean([use(r) for r in rows]):.0f}%", f'{headline(list(new.values()), benchmark):.2f}',
+                f"{t['delta']:+.2f}", f"[{t['low']:+.2f}, {t['high']:+.2f}]", f"{t['p']:.3f}"]
+        if benchmark == 'ovo':  # the present + past questions of the papers, plain accuracy
+            keep = {r['key'] for r in rows if group[r['task']] in ('Real-Time', 'Backward')}
+            a, b = ({k: v for k, v in d.items() if k in keep} for d in (base, new))
+            u = paired_test(a, b, 'questions') if keep else None
+            line += [f"{100 * np.mean([v[1] for v in b.values()]):.2f}", f"{u['delta']:+.2f}", f"{u['p']:.3f}"] if u else ['', '', '']
+        out.append(line)
+    print(table(['Now: PRISM', 'Questions sent', 'Score', 'vs PRISM', '95% CI', 'p']
+                + (['Present + past only', 'vs PRISM', 'p'] if benchmark == 'ovo' else []), out))
 
 
 def choose(rows, benchmark):
@@ -107,6 +156,7 @@ def main():
     print(f"PRISM {headline(list(base.values()), b):.2f} -> {headline(list(new.values()), b):.2f} ({t['delta']:+.2f}, 95% CI "
           f"[{t['low']:+.2f}, {t['high']:+.2f}], p = {t['p']:.3f}); extra seconds per question "
           f"{sum(x[3] for x in picks) / len(rows) / 1000:.2f}")
+    type_report(rows, b, base)
 
 
 if __name__ == '__main__':

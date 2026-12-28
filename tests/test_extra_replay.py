@@ -38,3 +38,24 @@ def test_question_without_uncertainty_keeps_prism():
     r = rows(10)
     r[0]['se'] = None
     assert er.answers(r, 'think', -1.0)['0'][1] == r[0]['ok']['prism']
+
+
+def test_second_step_goes_only_to_past_questions(capsys):
+    r = rows(1200)
+    tasks = [t for _g, ts in er.OVO_GROUPS for t in ts]
+    for i, x in enumerate(r):  # the second step helps past questions and breaks the others
+        x['task'], x['kind'] = tasks[i % 12], 'now' if i % 12 < 6 else 'past'
+        x['ok'].update(think=x['kind'] == 'past' or x['ok']['prism'] and i % 5 > 0)
+    new = er.by_type(r, 'think', lambda x: x['kind'] == 'past')
+    assert all(new[x['key']][1] == x['ok']['prism'] for x in r if x['kind'] == 'now')
+    assert all(new[x['key']][1] for x in r if x['kind'] == 'past')
+    steps, picks = er.past_step(r, 'ovo')
+    assert picks == ['think', 'think'] and len(steps) == len(r)
+    er.type_report(r, 'ovo', er.answers(r, 'prism', float('inf')))
+    text = capsys.readouterr().out
+    assert '| past: think | 50% |' in text and 'CEILING' in text and 'OCR 0%' in text and 'REC 100%' in text
+    for x in r:
+        x['ok']['think'] = False
+    assert er.past_step(r, 'ovo')[1] == ['prism', 'prism']
+    er.type_report(r, 'streamingbench', er.answers(r, 'prism', float('inf')))
+    assert 'CEILING' not in capsys.readouterr().out
